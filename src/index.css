@@ -1,0 +1,132 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #F6F8FB;
+    color: #0F172A;
+    line-height: 1.5;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+    letter-spacing: -0.015em;
+  }
+
+  button,
+  a,
+  select,
+  input,
+  textarea {
+    transition-property: color, background-color, border-color, box-shadow, opacity, transform;
+    transition-duration: 150ms;
+    transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  select:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #2563EB;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Clean custom scrollbars for drawers and inline chats */
+.pg-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.pg-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.pg-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+.pg-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(100, 116, 139, 0.55);
+}
+
+/* Accessible gentle pulse/blinking alerts (never harsh rapid flashing) */
+@keyframes pulsegrid-gentle-blink {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.24);
+  }
+  50% {
+    opacity: 0.85;
+    box-shadow: 0 0 0 5px rgba(37, 99, 235, 0.08);
+  }
+}
+
+@keyframes pulsegrid-critical-blink {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.28);
+  }
+  50% {
+    opacity: 0.86;
+    box-shadow: 0 0 0 6px rgba(220, 38, 38, 0.1);
+  }
+}
+
+@keyframes pulsegrid-reward-flash {
+  0% {
+    transform: scale(1);
+    background-color: rgba(16, 185, 129, 0.14);
+  }
+  50% {
+    transform: scale(1.03);
+    background-color: rgba(16, 185, 129, 0.22);
+  }
+  100% {
+    transform: scale(1);
+    background-color: transparent;
+  }
+}
+
+.alert-blink-normal {
+  animation: pulsegrid-gentle-blink 1.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.alert-blink-critical {
+  animation: pulsegrid-critical-blink 1.6s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.reward-change-flash {
+  animation: pulsegrid-reward-flash 1.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Honor both OS prefers-reduced-motion and explicit in-app reduced-motion setting */
+@media (prefers-reduced-motion: reduce) {
+  .alert-blink-normal,
+  .alert-blink-critical,
+  .reward-change-flash {
+    animation: none !important;
+  }
+}
+
+.reduced-motion .alert-blink-normal,
+.reduced-motion .alert-blink-critical,
+.reduced-motion .reward-change-flash {
+  animation: none !important;
+}
