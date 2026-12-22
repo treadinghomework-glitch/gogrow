@@ -68,7 +68,22 @@ if not exist "%INSTALL_DIR%" (
 pushd "%INSTALL_DIR%"
 if exist ".git" (
     echo [2/5] Existing GoForGrow installation found. Checking GitHub for updates...
+    set "LOCAL_CHANGES="
+    for /f "delims=" %%i in ('git status --porcelain --untracked-files=no') do set "LOCAL_CHANGES=1"
+    if defined LOCAL_CHANGES (
+        echo [ERROR] Tracked local changes were found in "%INSTALL_DIR%".
+        echo Commit or back up those changes before updating. No files were changed.
+        popd
+        pause
+        exit /b 1
+    )
     git remote set-url origin "%REPO_URL%" >nul 2>&1
+    if errorlevel 1 (
+        echo [ERROR] Could not configure the GoForGrow Git remote.
+        popd
+        pause
+        exit /b 1
+    )
     git fetch origin "%BRANCH%"
     if errorlevel 1 (
         echo [ERROR] Failed to connect to GitHub. Check your internet connection and verify the repository is public.
@@ -77,10 +92,22 @@ if exist ".git" (
         exit /b 1
     )
     git checkout "%BRANCH%" >nul 2>&1
+    if errorlevel 1 (
+        git checkout --track -b "%BRANCH%" "origin/%BRANCH%"
+        if errorlevel 1 (
+            echo [ERROR] Could not switch to branch "%BRANCH%".
+            popd
+            pause
+            exit /b 1
+        )
+    )
     git pull --ff-only origin "%BRANCH%"
     if errorlevel 1 (
-        echo [INFO] Syncing tracked software files to latest GitHub release while keeping your local data\ folder...
-        git reset --hard "origin/%BRANCH%"
+        echo [ERROR] Update was not a fast-forward. Local files were not reset or deleted.
+        echo Back up your work and resolve the local branch state before trying again.
+        popd
+        pause
+        exit /b 1
     )
 ) else (
     echo [2/5] Installing GoForGrow from GitHub into "%INSTALL_DIR%"...
@@ -98,7 +125,7 @@ if exist ".git" (
         pause
         exit /b 1
     )
-    git checkout -f -B "%BRANCH%" "origin/%BRANCH%"
+    git checkout -B "%BRANCH%" "origin/%BRANCH%"
     if errorlevel 1 (
         echo [ERROR] Failed to unpack GoForGrow files into "%INSTALL_DIR%".
         popd
@@ -137,10 +164,22 @@ if errorlevel 1 (
 echo [5/5] Creating launcher, updater, and Desktop shortcuts...
 (
     echo @echo off
+    echo setlocal
     echo title GoForGrow Server
+    echo if /i "%%~1"=="--server" goto run_server
+    echo start "GoForGrow Server" "%%~f0" --server
+    echo powershell -NoProfile -ExecutionPolicy Bypass -Command "$deadline = (Get-Date).AddSeconds(60); while ((Get-Date) -lt $deadline) { try { $response = Invoke-WebRequest -Uri 'http://127.0.0.1:3000' -UseBasicParsing -TimeoutSec 2; if ($response.StatusCode -lt 500) { exit 0 } } catch {}; Start-Sleep -Seconds 1 }; exit 1"
+    echo if errorlevel 1 goto startup_failed
+    echo start "" "http://localhost:3000"
+    echo exit /b 0
+    echo :startup_failed
+    echo echo [ERROR] GoForGrow did not respond at http://localhost:3000. Check the server window.
+    echo pause
+    echo exit /b 1
+    echo :run_server
     echo cd /d "%INSTALL_DIR%"
-    echo echo Starting GoForGrow on http://localhost:3000 ...
-    echo start "" http://localhost:3000
+    echo if errorlevel 1 exit /b 1
+    echo echo Starting GoForGrow server...
     echo call npm run start
     echo pause
 ) > "%INSTALL_DIR%\Start-GoForGrow.bat"

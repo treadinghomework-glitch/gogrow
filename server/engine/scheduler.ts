@@ -72,7 +72,6 @@ export function rescheduleTaskReminders(
   if (['COMPLETED', 'CANCELLED', 'ARCHIVED', 'EXPIRED', 'RETURNED'].includes(task.status)) {
     return;
   }
-
   let custom: string[] = [];
   try {
     custom = JSON.parse(task.custom_reminders_json || '[]') as string[];
@@ -252,7 +251,8 @@ export function runBackgroundTick(
       `SELECT e.*, t.title AS task_title, t.status AS task_status, t.creator_id, t.group_id, t.assignee_id
        FROM notification_escalations e
        JOIN tasks t ON t.id = e.task_id
-       WHERE e.status = 'ACTIVE' AND (e.next_check_at IS NULL OR e.next_check_at <= ?)`
+       WHERE e.status = 'ACTIVE'
+         AND (e.next_check_at IS NULL OR e.next_check_at <= ?)`
     )
     .all(nowIso) as Array<{
     id: string;
@@ -274,6 +274,7 @@ export function runBackgroundTick(
       db.prepare(`UPDATE notification_escalations SET status = 'RESOLVED' WHERE id = ?`).run(esc.id);
       continue;
     }
+    if (esc.task_status === 'SUBMITTED') continue;
 
     if (esc.level > esc.max_levels) {
       db.prepare(`UPDATE notification_escalations SET status = 'CAPPED' WHERE id = ?`).run(esc.id);

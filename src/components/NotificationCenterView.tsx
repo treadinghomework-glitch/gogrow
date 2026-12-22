@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   Bell,
@@ -27,6 +27,7 @@ interface NotificationCenterViewProps {
   blinkingEnabled: boolean;
   api: ApiClient;
   onOpenTask: (taskId: string, mode?: 'view' | 'edit' | 'republish') => void;
+  onOpenProfile: () => void;
   onRefresh: () => Promise<void>;
   onToast: (msg: string, isError?: boolean) => void;
   onClose?: () => void;
@@ -46,6 +47,8 @@ const CATEGORIES: Array<{ id: NotificationCategory; label: string }> = [
 const ACTION_LABELS: Record<NotificationActionType, string> = {
   ACCEPT_TASK: 'Accept Task',
   DECLINE_TASK: 'Decline',
+  ACCEPT_USER_REQUEST: 'Accept Add User',
+  REJECT_USER_REQUEST: 'Decline Request',
   OPEN_TASK: 'Open Task',
   VIEW_TASK_DETAILS: 'Details',
   VIEW_REWARD_HISTORY: 'View Task',
@@ -58,7 +61,7 @@ const ACTION_LABELS: Record<NotificationActionType, string> = {
   ACKNOWLEDGE_ALERT: 'Acknowledge',
   REPUBLISH_TASK: 'Republish',
   REASSIGN_TASK: 'Reassign',
-  OPEN_GROUP: 'View Task',
+  OPEN_GROUP: 'Open Group',
   VIEW_POINTS_WALLET: 'View Task',
   DISMISS_NOTIFICATION: 'Dismiss',
 };
@@ -71,6 +74,7 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = Rea
   blinkingEnabled,
   api,
   onOpenTask,
+  onOpenProfile,
   onRefresh,
   onToast,
   onClose,
@@ -80,8 +84,82 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = Rea
   const [search, setSearch] = useState('');
   const [replyOpenId, setReplyOpenId] = useState<string | null>(null);
   const [replyDraft, setReplyDraft] = useState('');
+  const [declineOpenId, setDeclineOpenId] = useState<string | null>(null);
+  const [declineDraft, setDeclineDraft] = useState('');
   const [reassignTarget, setReassignTarget] = useState<string>('user_member');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [pushConfig, setPushConfig] = useState<{ publicKey: string | null; subscribed: boolean } | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const pushSupported = typeof window !== 'undefined' && window.isSecureContext &&
+    'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+
+  useEffect(() => {
+    let active = true;
+    api.request<{ publicKey: string | null; subscribed: boolean }>('/push/config')
+      .then((config) => { if (active) setPushConfig(config); })
+      .catch((error: unknown) => {
+        if (active) onToast(error instanceof Error ? error.message : 'Unable to load push settings', true);
+      });
+    return () => { active = false; };
+  }, [api, onToast]);
+
+  const enablePush = async () => {
+    if (!pushConfig?.publicKey || !pushSupported) return;
+    setPushBusy(true);
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') throw new Error('Notification permission was not granted. Check your browser settings.');
+      const registration = await navigator.serviceWorker.ready;
+      if (!registration.active) throw new Error('The app service worker is not active. Reload and try again.');
+      const workerReady = await new Promise<boolean>((resolve) => {
+        const channel = new MessageChannel();
+        const timeout = setTimeout(() => { channel.port1.close(); resolve(false); }, 3000);
+        channel.port1.onmessage = (event) => {
+          clearTimeout(timeout);
+          channel.port1.close();
+          resolve(event.data === 'GOFORGROW_PUSH_READY');
+        };
+        registration.active?.postMessage('GOFORGROW_PUSH_CHECK', [channel.port2]);
+      });
+      if (!workerReady) throw new Error('Update the app, then enable push notifications again.');
+      let subscription = await registration.pushManager.getSubscription();
+      const key = Uint8Array.from(atob(pushConfig.publicKey.replace(/-/g, '+').replace(/_/g, '/')), (char) => char.charCodeAt(0));
+      if (subscription && subscription.options.applicationServerKey) {
+        const existingKey = new Uint8Array(subscription.options.applicationServerKey);
+        if (existingKey.length !== key.length || existingKey.some((byte, index) => byte !== key[index])) {
+          await subscription.unsubscribe();
+          subscription = null;
+        }
+      }
+      subscription ||= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      await api.request('/push/subscriptions', {
+        method: 'POST',
+        body: JSON.stringify({ subscription: subscription.toJSON() }),
+      });
+      setPushConfig({ ...pushConfig, subscribed: true });
+      onToast('Push notifications enabled on this device.');
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : 'Unable to enable push notifications.', true);
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const disablePush = async () => {
+    setPushBusy(true);
+    try {
+      await api.request('/push/subscriptions', { method: 'DELETE' });
+      setPushConfig((current) => current && { ...current, subscribed: false });
+      const registration = await navigator.serviceWorker.ready;
+      const subscription = await registration.pushManager.getSubscription();
+      if (subscription && !(await subscription.unsubscribe())) throw new Error('Server notifications stopped, but the browser subscription could not be removed.');
+      onToast('Push notifications disabled on this device.');
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : 'Unable to disable push notifications.', true);
+    } finally {
+      setPushBusy(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     return notifications.filter((n) => {
@@ -132,6 +210,62 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = Rea
     actionType: NotificationActionType,
     extraPayload?: Record<string, unknown>
   ) => {
+    if (
+      (actionType === 'APPROVE_TASK' || actionType === 'REJECT_TASK') &&
+      typeof notif.action_payload.modifyRequestId === 'string' &&
+      notif.task_id
+    ) {
+      setBusyId(notif.notification_id);
+      try {
+        const decision = actionType === 'APPROVE_TASK' ? 'APPROVE' : 'DECLINE';
+        await api.request(
+          `/tasks/${notif.task_id}/modify-requests/${encodeURIComponent(notif.action_payload.modifyRequestId)}/respond`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ decision }),
+          }
+        );
+        await api.request(`/notifications/${notif.notification_id}/read`, {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        onToast(decision === 'APPROVE' ? 'Task modification approved' : 'Task modification declined');
+        await onRefresh();
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : 'Unable to respond to modification request', true);
+      } finally {
+        setBusyId(null);
+      }
+      return;
+    }
+
+    if ((actionType === 'APPROVE_TASK' || actionType === 'REJECT_TASK') && notif.task_id) {
+      if (actionType === 'APPROVE_TASK' && notif.group_id) {
+        onToast('Open the task on the Dashboard to choose group rewards.');
+        onClose?.();
+        return;
+      }
+      setBusyId(notif.notification_id);
+      try {
+        const decision = actionType === 'APPROVE_TASK' ? 'ACCEPT' : 'DECLINE';
+        await api.request(`/tasks/${notif.task_id}/submission-review`, {
+          method: 'POST',
+          body: JSON.stringify({ decision }),
+        });
+        await api.request(`/notifications/${notif.notification_id}/read`, {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        onToast(decision === 'ACCEPT' ? 'Task completed and points credited' : 'Task returned to the holder');
+        await onRefresh();
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : 'Unable to review task completion', true);
+      } finally {
+        setBusyId(null);
+      }
+      return;
+    }
+
     if (actionType === 'REPUBLISH_TASK' && notif.task_id) {
       await handleMarkRead(notif.notification_id);
       onOpenTask(notif.task_id, 'republish');
@@ -149,6 +283,9 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = Rea
       await handleMarkRead(notif.notification_id);
       if (notif.task_id) {
         onOpenTask(notif.task_id);
+        onClose?.();
+      } else if (actionType === 'OPEN_GROUP' && notif.group_id) {
+        onOpenProfile();
         onClose?.();
       }
       return;
@@ -173,6 +310,8 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = Rea
       );
       setReplyOpenId(null);
       setReplyDraft('');
+      setDeclineOpenId(null);
+      setDeclineDraft('');
       onToast(res.message);
       await onRefresh();
     } catch (err) {
@@ -239,6 +378,26 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = Rea
       </div>
 
       <div className={onClose ? 'flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50/50' : 'space-y-5'}>
+        <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-700">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="font-semibold">Device push notifications</p>
+              <p className="mt-1">
+                {!pushSupported ? 'Use HTTPS and a supported browser. On iPhone, add the app to your Home Screen first.'
+                  : !pushConfig ? 'Loading push settings...'
+                  : !pushConfig.publicKey ? 'Push notifications are not configured on the server.'
+                  : pushConfig.subscribed ? 'Enabled for this signed-in device. Lock-screen alerts contain no task details.'
+                  : 'Receive private alerts when the app is closed.'}
+              </p>
+            </div>
+            {pushSupported && pushConfig?.publicKey && (
+              <button type="button" disabled={pushBusy} onClick={pushConfig.subscribed ? disablePush : enablePush}
+                className="shrink-0 rounded-lg border border-slate-300 px-3 py-2 font-semibold disabled:opacity-50">
+                {pushBusy ? 'Please wait...' : pushConfig.subscribed ? 'Disable' : 'Enable'}
+              </button>
+            )}
+          </div>
+        </div>
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
           {CATEGORIES.map((c) => (
             <button
@@ -369,8 +528,15 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = Rea
 
                 <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
                   {n.available_actions.map((act) => {
-                    const isPrimary = act === 'ACCEPT_TASK' || act === 'APPROVE_TASK' || act === 'REPUBLISH_TASK';
-                    const isDanger = act === 'REJECT_TASK' || act === 'DECLINE_TASK';
+                    const isPrimary =
+                      act === 'ACCEPT_TASK' ||
+                      act === 'ACCEPT_USER_REQUEST' ||
+                      act === 'APPROVE_TASK' ||
+                      act === 'REPUBLISH_TASK';
+                    const isDanger =
+                      act === 'REJECT_TASK' ||
+                      act === 'REJECT_USER_REQUEST' ||
+                      act === 'DECLINE_TASK';
 
                     if (act === 'REASSIGN_TASK') {
                       return (
@@ -399,6 +565,24 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = Rea
                       );
                     }
 
+                    if (act === 'DECLINE_TASK') {
+                      return (
+                        <button
+                          key={act}
+                          disabled={busyId === n.notification_id}
+                          onClick={() => {
+                            setDeclineOpenId((current) =>
+                              current === n.notification_id ? null : n.notification_id
+                            );
+                            setDeclineDraft('');
+                          }}
+                          className="min-h-[40px] px-3 py-1.5 rounded-lg border border-red-200 text-xs font-semibold text-red-700 hover:bg-red-50 whitespace-nowrap"
+                        >
+                          {ACTION_LABELS[act]}
+                        </button>
+                      );
+                    }
+
                     return (
                       <button
                         key={act}
@@ -417,6 +601,30 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = Rea
                     );
                   })}
                 </div>
+
+                {declineOpenId === n.notification_id && (
+                  <div className="mt-3 flex flex-col sm:flex-row gap-2">
+                    <textarea
+                      required
+                      minLength={1}
+                      maxLength={1000}
+                      value={declineDraft}
+                      onChange={(e) => setDeclineDraft(e.target.value)}
+                      placeholder="Required: explain why you are declining this task..."
+                      aria-label="Required reason for declining task"
+                      className="flex-1 min-h-[44px] px-3 py-2 rounded-lg border border-red-200 text-sm"
+                    />
+                    <button
+                      disabled={busyId === n.notification_id || !declineDraft.trim()}
+                      onClick={() =>
+                        void executeAction(n, 'DECLINE_TASK', { reason: declineDraft.trim() })
+                      }
+                      className="min-h-[44px] px-4 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      Confirm Decline
+                    </button>
+                  </div>
+                )}
 
                 {replyOpenId === n.notification_id && (
                   <div className="mt-3 flex gap-2">

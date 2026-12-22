@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import path from 'path';
 import fs from 'fs';
+import { createOptimizedViews } from './views.ts';
 
 let dbInstance: Database.Database | null = null;
 
@@ -21,6 +22,7 @@ export function getDb(dbPath?: string): Database.Database {
   db.pragma('busy_timeout = 5000');
   db.pragma('foreign_keys = ON');
   runMigrations(db);
+  createOptimizedViews(db);
   dbInstance = db;
   return db;
 }
@@ -57,6 +59,7 @@ export function runMigrations(db: Database.Database): void {
       org_id TEXT NOT NULL REFERENCES organizations(id),
       name TEXT NOT NULL,
       email TEXT NOT NULL UNIQUE,
+      password_hash TEXT,
       role TEXT NOT NULL CHECK (role IN ('LEADER','MEMBER','VERIFIER')),
       avatar_initials TEXT NOT NULL,
       points_balance INTEGER NOT NULL DEFAULT 0,
@@ -126,6 +129,8 @@ export function runMigrations(db: Database.Database): void {
       last_decay_notified_points INTEGER NOT NULL DEFAULT 100,
       acceptance_deadline TEXT,
       completion_deadline TEXT,
+      timing_paused_at TEXT,
+      completion_duration_minutes INTEGER,
       recurring_cron TEXT,
       custom_reminders_json TEXT NOT NULL DEFAULT '[]',
       creator_priority_override TEXT,
@@ -1005,6 +1010,210 @@ export function runMigrations(db: Database.Database): void {
     db.prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)').run(
       10,
       'add_pause_requests_and_submission_review_fields'
+    );
+  }
+
+  const hasV11 = db.prepare('SELECT version FROM schema_migrations WHERE version = 11').get();
+  if (!hasV11) {
+    const userCols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+    if (!userCols.some((column) => column.name === 'password_hash')) {
+      db.exec('ALTER TABLE users ADD COLUMN password_hash TEXT');
+    }
+    db.prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)').run(
+      11,
+      'add_profile_password_hash'
+    );
+  }
+
+  const hasV12 = db.prepare('SELECT version FROM schema_migrations WHERE version = 12').get();
+  if (!hasV12) {
+    const taskCols = db.prepare('PRAGMA table_info(tasks)').all() as Array<{ name: string }>;
+    if (!taskCols.some((column) => column.name === 'completion_duration_minutes')) {
+      db.exec('ALTER TABLE tasks ADD COLUMN completion_duration_minutes INTEGER');
+    }
+    db.prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)').run(
+      12,
+      'add_acceptance_relative_completion_deadline'
+    );
+  }
+
+  const hasV13 = db.prepare('SELECT version FROM schema_migrations WHERE version = 13').get();
+  if (!hasV13) {
+    const taskCols = db.prepare('PRAGMA table_info(tasks)').all() as Array<{ name: string }>;
+    if (!taskCols.some((column) => column.name === 'submitted_at')) {
+      db.exec('ALTER TABLE tasks ADD COLUMN submitted_at TEXT');
+    }
+    db.prepare(
+      `UPDATE tasks SET submitted_at = updated_at WHERE status = 'SUBMITTED' AND submitted_at IS NULL`
+    ).run();
+    db.prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)').run(
+      13,
+      'pause_task_deadline_while_submission_is_reviewed'
+    );
+  }
+
+  const hasV14 = db.prepare('SELECT version FROM schema_migrations WHERE version = 14').get();
+  if (!hasV14) {
+    const taskCols = db.prepare('PRAGMA table_info(tasks)').all() as Array<{ name: string }>;
+    if (!taskCols.some((column) => column.name === 'points_decay_started_at')) {
+      db.exec('ALTER TABLE tasks ADD COLUMN points_decay_started_at TEXT');
+    }
+    db.prepare(
+      `UPDATE tasks SET points_decay_started_at = created_at WHERE points_decay_started_at IS NULL`
+    ).run();
+    db.prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)').run(
+      14,
+      'track_task_reward_decay_start_time'
+    );
+  }
+
+  const hasV15 = db.prepare('SELECT version FROM schema_migrations WHERE version = 15').get();
+  if (!hasV15) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS app_sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_app_sessions_user ON app_sessions(user_id);
+      CREATE INDEX IF NOT EXISTS idx_app_sessions_expiry ON app_sessions(expires_at);
+      DELETE FROM app_profile_binding;
+    `);
+    db.prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)').run(
+      15,
+      'replace_global_profile_binding_with_per_user_sessions'
+    );
+  }
+
+  const hasV16 = db.prepare('SELECT version FROM schema_migrations WHERE version = 16').get();
+  if (!hasV16) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS password_reset_tokens (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        code_hash TEXT,
+        created_at TEXT NOT NULL,
+        expires_at TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        request_count INTEGER NOT NULL DEFAULT 0,
+        window_started_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_password_reset_expiry ON password_reset_tokens(expires_at);
+    `);
+    db.prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)').run(
+      16,
+      'require_email_verification_for_password_recovery'
+    );
+  }
+
+  const hasV17 = db.prepare('SELECT version FROM schema_migrations WHERE version = 17').get();
+  if (!hasV17) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS failed_login_attempts (
+        attempt_key TEXT PRIMARY KEY,
+        attempts INTEGER NOT NULL,
+        window_started_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_failed_login_window ON failed_login_attempts(window_started_at);
+    `);
+    db.prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)').run(
+      17,
+      'rate_limit_failed_login_attempts'
+    );
+  }
+
+  const hasV18 = db.prepare('SELECT version FROM schema_migrations WHERE version = 18').get();
+  if (!hasV18) {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_pending_acceptance_deadline
+      ON tasks(acceptance_deadline)
+      WHERE status IN ('PUBLISHED', 'ASSIGNED') AND acceptance_deadline IS NOT NULL;
+    `);
+    db.prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)').run(
+      18,
+      'index_pending_task_acceptance_deadlines'
+    );
+  }
+
+  const hasV19 = db.prepare('SELECT version FROM schema_migrations WHERE version = 19').get();
+  if (!hasV19) {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_transfer_path_org_from
+      ON task_transfer_path(org_id, from_user_id, task_id);
+      CREATE INDEX IF NOT EXISTS idx_transfer_path_org_to
+      ON task_transfer_path(org_id, to_user_id, task_id);
+      CREATE INDEX IF NOT EXISTS idx_recipients_snoozed_until
+      ON notification_recipients(snoozed_until) WHERE lifecycle_state = 'SNOOZED';
+    `);
+    db.prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)').run(
+      19,
+      'index_transfer_visibility_and_snoozed_notifications'
+    );
+  }
+
+  const hasV20 = db.prepare('SELECT version FROM schema_migrations WHERE version = 20').get();
+  if (!hasV20) {
+    db.exec(`
+      CREATE TABLE web_push_subscriptions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        session_hash TEXT NOT NULL REFERENCES app_sessions(token_hash) ON DELETE CASCADE,
+        endpoint TEXT NOT NULL UNIQUE,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_web_push_user ON web_push_subscriptions(user_id);
+      CREATE TABLE web_push_queue (
+        id TEXT PRIMARY KEY,
+        subscription_id TEXT NOT NULL REFERENCES web_push_subscriptions(id) ON DELETE CASCADE,
+        notification_id TEXT NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TEXT NOT NULL,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE(subscription_id, notification_id)
+      );
+      CREATE INDEX idx_web_push_queue ON web_push_queue(status, next_attempt_at);
+    `);
+    db.prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)').run(
+      20,
+      'add_web_push_subscriptions_and_queue'
+    );
+  }
+
+  const hasV21 = db.prepare('SELECT version FROM schema_migrations WHERE version = 21').get();
+  if (!hasV21) {
+    const taskCols = db.prepare('PRAGMA table_info(tasks)').all() as Array<{ name: string }>;
+    if (!taskCols.some((column) => column.name === 'timing_paused_at')) {
+      db.exec('ALTER TABLE tasks ADD COLUMN timing_paused_at TEXT');
+    }
+    db.prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)').run(
+      21,
+      'add_creator_controlled_task_timing_pause'
+    );
+  }
+
+  // Phase 5: Database Query Optimization Indexes
+  const hasV22 = db.prepare('SELECT version FROM schema_migrations WHERE version = 22').get();
+  if (!hasV22) {
+    db.exec(`
+      -- Performance indexes for common query patterns
+      CREATE INDEX IF NOT EXISTS idx_tasks_assignee_status ON tasks(org_id, assignee_id, status);
+      CREATE INDEX IF NOT EXISTS idx_tasks_creator_created ON tasks(org_id, creator_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_notifications_recipient_read ON notification_recipients(user_id, is_read, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_notifications_category ON notifications(org_id, category, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_points_ledger_task ON points_ledger(user_id, task_id);
+      CREATE INDEX IF NOT EXISTS idx_messages_scope_created ON messages(scope_type, scope_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_task_comments_task_created ON task_comments(task_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_task_notes_created ON task_notes(org_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_unread_counters_org ON user_unread_counters(org_id, user_id);
+      CREATE INDEX IF NOT EXISTS idx_activity_created ON task_activity_feed(org_id, created_at DESC);
+    `);
+    db.prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)').run(
+      22,
+      'add_query_optimization_indexes'
     );
   }
 }

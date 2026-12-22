@@ -21,6 +21,7 @@ interface CreatorViewProps {
   activeUser: UserProfile;
   api: ApiClient;
   onSelectTask: (task: TaskDTO) => void;
+  onOpenTaskChat: (task: TaskDTO) => void;
   onRefresh: () => Promise<void>;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -47,9 +48,11 @@ function combineLocalDateTime(dateStr: string, timeStr: string): string | null {
 export const CreatorView: React.FC<CreatorViewProps> = React.memo(({
   tasks,
   groups,
+  users,
   activeUser,
   api,
   onSelectTask,
+  onOpenTaskChat,
   onRefresh,
   onToast,
 }) => {
@@ -59,31 +62,33 @@ export const CreatorView: React.FC<CreatorViewProps> = React.memo(({
     [tasks]
   );
 
-  // Minimal Create Task Form State
-  const [title, setTitle] = useState('');
+  // Create Task Form State
   const [description, setDescription] = useState('');
   const [taskType, setTaskType] = useState<TaskType>('INDIVIDUAL');
+  const [createStep, setCreateStep] = useState<'RECIPIENT' | 'DESCRIPTION'>('RECIPIENT');
   const [assigneeId, setAssigneeId] = useState('');
   const [groupId, setGroupId] = useState('');
-  const [isFixedAssignment, setIsFixedAssignment] = useState(false);
+  const [withTokens, setWithTokens] = useState(false);
 
-  // Fixed Popup 1: Reward Points + Date + Time on Submit
+  // Create task reward and deadline dialog
   const [submitPopupOpen, setSubmitPopupOpen] = useState(false);
   const [rewardPoints, setRewardPoints] = useState('500');
   const [deadlineDate, setDeadlineDate] = useState('');
   const [deadlineTime, setDeadlineTime] = useState('');
+  const [deadlinePreset, setDeadlinePreset] = useState<number | null>(180);
 
   // Fixed Popup 2: Edit or Republish Task (Pre-Acceptance / Returned / Expired)
   const [editingTask, setEditingTask] = useState<TaskDTO | null>(null);
   const [editMode, setEditMode] = useState<'EDIT' | 'REPUBLISH'>('EDIT');
-  const [editTitle, setEditTitle] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [editTaskType, setEditTaskType] = useState<TaskType>('INDIVIDUAL');
   const [editAssigneeId, setEditAssigneeId] = useState('');
   const [editGroupId, setEditGroupId] = useState('');
   const [editRewardPoints, setEditRewardPoints] = useState('500');
+  const [editWithoutTokens, setEditWithoutTokens] = useState(false);
   const [editDate, setEditDate] = useState('');
   const [editTime, setEditTime] = useState('');
+  const [editDeadlinePreset, setEditDeadlinePreset] = useState<number | null>(null);
 
   // Fixed Popup 3: Delete Task Confirmation
   const [deletingTask, setDeletingTask] = useState<TaskDTO | null>(null);
@@ -110,53 +115,37 @@ export const CreatorView: React.FC<CreatorViewProps> = React.memo(({
     loadAddedUsers();
   }, [loadAddedUsers, activeUser.id]);
 
-  // Keep selected defaults synchronized with available Added Users & Groups
-  useEffect(() => {
-    if (addedUsers.length > 0 && !addedUsers.some((u) => u.id === assigneeId)) {
-      setAssigneeId(addedUsers[0].id);
-    } else if (addedUsers.length === 0) {
-      setAssigneeId('');
-    }
-  }, [addedUsers, assigneeId]);
-
-  useEffect(() => {
-    if (groups.length > 0 && !groups.some((g) => g.id === groupId)) {
-      setGroupId(groups[0].id);
-    } else if (groups.length === 0) {
-      setGroupId('');
-    }
-  }, [groups, groupId]);
-
   const handleOpenSubmitPopup = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) {
-      onToast('Task title is required.', true);
+    if (!description.trim()) {
+      onToast('Enter a task description to continue.', true);
       return;
     }
     if (taskType === 'INDIVIDUAL' && !assigneeId) {
-      onToast('Select an Added User to assign this task, or choose Group.', true);
+      onToast('Select a registered user or group first.', true);
       return;
     }
     if (taskType === 'GROUP' && !groupId) {
       onToast('Select a group for this task, or create a group in Profile first.', true);
       return;
     }
-    const defaults = toLocalDateAndTime(null, 120);
+    const defaults = toLocalDateAndTime(null, 180);
     setRewardPoints('500');
     setDeadlineDate(defaults.date);
     setDeadlineTime(defaults.time);
+    setDeadlinePreset(180);
     setSubmitPopupOpen(true);
   };
 
   const handleConfirmCreateTask = async (e: React.FormEvent) => {
     e.preventDefault();
     const pts = Math.round(Number(rewardPoints));
-    if (Number.isNaN(pts) || pts < 10) {
+    if (withTokens && (Number.isNaN(pts) || pts < 10)) {
       onToast('Reward points must be at least 10.', true);
       return;
     }
-    const compIso = combineLocalDateTime(deadlineDate, deadlineTime);
-    if (!compIso || new Date(compIso).getTime() <= Date.now()) {
+    const compIso = deadlinePreset ? null : combineLocalDateTime(deadlineDate, deadlineTime);
+    if (!deadlinePreset && (!compIso || new Date(compIso).getTime() <= Date.now())) {
       onToast('Please select a future completion date and time.', true);
       return;
     }
@@ -166,27 +155,28 @@ export const CreatorView: React.FC<CreatorViewProps> = React.memo(({
       await api.request('/tasks', {
         method: 'POST',
         body: JSON.stringify({
-          title: title.trim(),
+          title: description.trim().replace(/\s+/g, ' ').slice(0, 80),
           description: description.trim(),
           task_type: taskType,
           visibility: taskType === 'GROUP' ? 'GROUP' : 'PRIVATE',
           assignee_id: taskType === 'INDIVIDUAL' ? assigneeId : null,
           group_id: taskType === 'GROUP' ? groupId : null,
-          is_fixed_assignment: taskType === 'INDIVIDUAL' ? isFixedAssignment : false,
-          base_points: pts,
+          without_tokens: !withTokens,
+          base_points: withTokens ? pts : 0,
           completion_deadline: compIso,
+          completion_duration_minutes: deadlinePreset,
           acceptance_deadline: compIso,
         }),
       });
-      setTitle('');
       setDescription('');
-      setIsFixedAssignment(false);
+      setWithTokens(false);
+      setAssigneeId('');
+      setGroupId('');
+      setCreateStep('RECIPIENT');
       setSubmitPopupOpen(false);
-      onToast(
-        taskType === 'INDIVIDUAL' && isFixedAssignment
-          ? 'Fixed task created and automatically accepted for selected user'
-          : 'Task created and notifications dispatched'
-      );
+      onToast(withTokens
+        ? 'Task created with reward tokens'
+        : 'Task created without reward tokens');
       await onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Failed to create task', true);
@@ -204,21 +194,22 @@ export const CreatorView: React.FC<CreatorViewProps> = React.memo(({
     const dt = toLocalDateAndTime(isPastOrMissing ? null : task.completion_deadline, 120);
     setEditMode(mode);
     setEditingTask(task);
-    setEditTitle(task.title);
     setEditDescription(task.description || '');
     setEditTaskType(task.task_type);
     setEditAssigneeId(task.assignee_id || addedUsers[0]?.id || '');
     setEditGroupId(task.group_id || groups[0]?.id || '');
     setEditRewardPoints(String(task.current_points));
+    setEditWithoutTokens(task.current_points === 0);
     setEditDate(dt.date);
     setEditTime(dt.time);
+    setEditDeadlinePreset(task.completion_duration_minutes ?? null);
   };
 
   const handleSaveTaskEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingTask) return;
-    if (!editTitle.trim()) {
-      onToast('Task title is required.', true);
+    if (!editDescription.trim()) {
+      onToast('Task description is required.', true);
       return;
     }
     if (editTaskType === 'INDIVIDUAL' && !editAssigneeId) {
@@ -229,13 +220,13 @@ export const CreatorView: React.FC<CreatorViewProps> = React.memo(({
       onToast('Select a group for this task.', true);
       return;
     }
-    const pts = Math.round(Number(editRewardPoints));
-    if (Number.isNaN(pts) || pts < 10) {
+    const pts = editWithoutTokens ? 0 : Math.round(Number(editRewardPoints));
+    if (!editWithoutTokens && (Number.isNaN(pts) || pts < 10)) {
       onToast('Reward points must be at least 10.', true);
       return;
     }
-    const compIso = combineLocalDateTime(editDate, editTime);
-    if (!compIso || new Date(compIso).getTime() <= Date.now()) {
+    const compIso = editDeadlinePreset ? null : combineLocalDateTime(editDate, editTime);
+    if (!editDeadlinePreset && (!compIso || new Date(compIso).getTime() <= Date.now())) {
       onToast('Please choose a future completion date and time.', true);
       return;
     }
@@ -245,20 +236,22 @@ export const CreatorView: React.FC<CreatorViewProps> = React.memo(({
       await api.request(`/tasks/${editingTask.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
-          title: editTitle.trim(),
+          title: editDescription.trim().replace(/\s+/g, ' ').slice(0, 80),
           description: editDescription.trim(),
           task_type: editTaskType,
           assignee_id: editTaskType === 'INDIVIDUAL' ? editAssigneeId : null,
           group_id: editTaskType === 'GROUP' ? editGroupId : null,
+          without_tokens: editWithoutTokens,
           base_points: pts,
           completion_deadline: compIso,
+          completion_duration_minutes: editDeadlinePreset,
           republish: editMode === 'REPUBLISH',
         }),
       });
       onToast(
         editMode === 'REPUBLISH'
-          ? `Republished "${editTitle.trim()}"`
-          : `Updated "${editTitle.trim()}"`
+          ? 'Task republished successfully'
+          : 'Task updated successfully'
       );
       setEditingTask(null);
       await onRefresh();
@@ -294,7 +287,8 @@ export const CreatorView: React.FC<CreatorViewProps> = React.memo(({
     }
   };
 
-  const selectedUserObj = addedUsers.find((u) => u.id === assigneeId);
+  const orgUsers = users.filter((u) => u.org_id === activeUser.org_id && u.id !== activeUser.id);
+  const selectedUserObj = orgUsers.find((u) => u.id === assigneeId);
   const selectedGroupObj = groups.find((g) => g.id === groupId);
   const todayMinDate = toLocalDateAndTime(null, 0).date;
 
@@ -304,8 +298,7 @@ export const CreatorView: React.FC<CreatorViewProps> = React.memo(({
       if (creatorFilter === 'NEEDS_REVIEW') {
         const hasPendingReq = (t.modify_requests || []).some((mr) => mr.status === 'PENDING');
         const isSubmitted = t.status === 'SUBMITTED';
-        const isTransferPerm = t.transfer_permission_status === 'REQUESTED';
-        if (!hasPendingReq && !isSubmitted && !isTransferPerm) return false;
+        if (!hasPendingReq && !isSubmitted) return false;
       } else if (creatorFilter === 'ACTIVE') {
         if (['COMPLETED', 'CANCELLED', 'ARCHIVED'].includes(t.status)) return false;
       } else if (creatorFilter === 'COMPLETED') {
@@ -323,6 +316,7 @@ export const CreatorView: React.FC<CreatorViewProps> = React.memo(({
     const dt = toLocalDateAndTime(null, offsetMinutes);
     setDeadlineDate(dt.date);
     setDeadlineTime(dt.time);
+    setDeadlinePreset(offsetMinutes);
   };
 
   return (
@@ -332,141 +326,150 @@ export const CreatorView: React.FC<CreatorViewProps> = React.memo(({
           Creator Studio
         </h1>
         <p className="mt-0.5 text-sm text-slate-600">
-          Create a task in two steps: fill in the brief and assignee, then set reward points and deadline.
+          Choose a registered user or group, describe the task, then set its reward or deadline-only option.
         </p>
       </div>
 
-      {/* Simple Create New Task Form: Title, Description, User / Group Option Only */}
-      <form
-        onSubmit={handleOpenSubmitPopup}
-        className="bg-white border border-slate-200/80 rounded-2xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-5 sm:p-6 space-y-4"
-      >
+      <section className="bg-white border border-slate-200/80 rounded-2xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-100">
-          <h2 className="text-base font-display font-bold text-slate-950">Create New Task</h2>
+          <h2 className="text-base font-display font-bold text-slate-950">
+            {createStep === 'RECIPIENT' ? 'Choose a User or Group' : 'Describe the Task'}
+          </h2>
           <span className="text-xs text-slate-500">
             Tasker: <strong className="text-slate-800">{activeUser.name}</strong>{' '}
             <span className="font-mono text-blue-700">@{activeUser.user_code}</span>
           </span>
         </div>
 
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1">Task Title</label>
-          <input
-            required
-            type="text"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="Enter task title"
-            className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm"
-          />
-        </div>
-
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1">Description</label>
-          <textarea
-            rows={3}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Describe what needs to be done..."
-            className="w-full p-3 rounded-lg border border-slate-300 text-sm"
-          />
-        </div>
-
-        <div className="space-y-3">
-          <label className="block text-xs font-semibold text-slate-700">
-            Assign Task To (User or Group)
-          </label>
-          <div className="inline-flex flex-wrap gap-1 p-1 bg-slate-100 rounded-lg">
-            {(
-              [
-                { id: 'INDIVIDUAL', label: 'Select User' },
-                { id: 'GROUP', label: 'Select Group' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setTaskType(opt.id)}
-                className={`min-h-[38px] px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                  taskType === opt.id
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          {taskType === 'INDIVIDUAL' && (
+        {createStep === 'RECIPIENT' ? (
+          <div className="space-y-5">
             <div>
-              {addedUsers.length === 0 ? (
-                <div className="p-3 rounded-lg border border-amber-200 bg-amber-50/60 text-xs text-amber-800">
-                  No Added Users yet. Search and accept a user in Profile to assign individual tasks, or choose Select Group.
-                </div>
+              <h3 className="text-xs font-semibold text-slate-700 mb-2">Registered Users</h3>
+              {orgUsers.length === 0 ? (
+                <p className="p-3 rounded-lg border border-amber-200 bg-amber-50/60 text-xs text-amber-800">
+                  No other registered users are available in your organization.
+                </p>
               ) : (
-                <div className="space-y-2.5">
-                  <select
-                    value={assigneeId}
-                    onChange={(e) => setAssigneeId(e.target.value)}
-                    className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm bg-white"
-                  >
-                    {addedUsers.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.name} (@{u.user_code})
-                      </option>
-                    ))}
-                  </select>
-                  <label className="flex items-start gap-2.5 p-3 rounded-lg border border-slate-200 bg-slate-50/70 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={isFixedAssignment}
-                      onChange={(e) => setIsFixedAssignment(e.target.checked)}
-                      className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 shrink-0"
-                    />
-                    <span className="text-xs text-slate-700 leading-relaxed">
-                      <strong className="text-slate-900">Fix task to selected user</strong> — automatically accepted for this user (no acceptance needed) and cannot be sent to another user without your permission.
-                    </span>
-                  </label>
-                </div>
-              )}
-            </div>
-          )}
-
-          {taskType === 'GROUP' && (
-            <div>
-              {groups.length === 0 ? (
-                <div className="p-3 rounded-lg border border-amber-200 bg-amber-50/60 text-xs text-amber-800">
-                  You are not in any groups yet. Create a group in Profile first.
-                </div>
-              ) : (
-                <select
-                  value={groupId}
-                  onChange={(e) => setGroupId(e.target.value)}
-                  className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm bg-white"
-                >
-                  {groups.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name} (Admin: {g.leader_name})
-                    </option>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {orgUsers.map((user) => (
+                    <button
+                      key={user.id}
+                      type="button"
+                      onClick={() => {
+                        setTaskType('INDIVIDUAL');
+                        setAssigneeId(user.id);
+                        setGroupId('');
+                        setWithTokens(false);
+                        setCreateStep('DESCRIPTION');
+                      }}
+                      className="min-h-[56px] rounded-xl border border-slate-200 px-4 py-3 text-left hover:border-blue-400 hover:bg-blue-50/50"
+                    >
+                      <span className="block text-sm font-semibold text-slate-900">{user.name}</span>
+                      <span className="block text-xs text-slate-500">
+                        @{user.user_code} · {user.role.toLowerCase()}
+                      </span>
+                    </button>
                   ))}
-                </select>
+                </div>
               )}
             </div>
-          )}
-        </div>
 
-        <div className="flex justify-end pt-1">
-          <button
-            type="submit"
-            disabled={busy || !title.trim()}
-            className="min-h-[44px] px-5 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 disabled:opacity-50 inline-flex items-center gap-2 whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            Submit Task
-          </button>
-        </div>
-      </form>
+            <div>
+              <h3 className="text-xs font-semibold text-slate-700 mb-2">Groups</h3>
+              {groups.length === 0 ? (
+                <p className="p-3 rounded-lg border border-amber-200 bg-amber-50/60 text-xs text-amber-800">
+                  You are not in any groups yet. Create a group in Profile first.
+                </p>
+              ) : (
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {groups.map((group) => (
+                    <button
+                      key={group.id}
+                      type="button"
+                      onClick={() => {
+                        setTaskType('GROUP');
+                        setGroupId(group.id);
+                        setAssigneeId('');
+                        setWithTokens(false);
+                        setCreateStep('DESCRIPTION');
+                      }}
+                      className="min-h-[56px] rounded-xl border border-slate-200 px-4 py-3 text-left hover:border-blue-400 hover:bg-blue-50/50"
+                    >
+                      <span className="block text-sm font-semibold text-slate-900">{group.name}</span>
+                      <span className="block text-xs text-slate-500">
+                        {group.members.length} members · Admin: {group.leader_name || 'Not set'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={handleOpenSubmitPopup} className="space-y-4">
+            <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+              Creating for:{' '}
+              <strong className="text-slate-900">
+                {taskType === 'INDIVIDUAL' ? selectedUserObj?.name : selectedGroupObj?.name}
+              </strong>
+            </div>
+            <div>
+              <label htmlFor="new-task-description" className="block text-xs font-semibold text-slate-700 mb-1">
+                Task Description
+              </label>
+              <textarea
+                id="new-task-description"
+                required
+                rows={3}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Describe what needs to be done..."
+                className="w-full min-h-[112px] sm:min-h-[140px] p-3 rounded-lg border border-slate-300 text-sm"
+              />
+            </div>
+            <label className="flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 cursor-pointer">
+              <span>
+                <strong className="block text-sm text-slate-900">
+                  {withTokens ? 'With tokens' : 'Without tokens'}
+                </strong>
+                <span className="block text-xs text-slate-600">
+                  {withTokens
+                    ? 'This task will include reward points.'
+                    : 'This task will not include reward points.'}
+                </span>
+              </span>
+              <span className="relative inline-flex shrink-0 items-center">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={withTokens}
+                  onChange={(e) => setWithTokens(e.target.checked)}
+                  className="peer sr-only"
+                />
+                <span className="h-6 w-11 rounded-full bg-slate-300 transition-colors peer-checked:bg-blue-600 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-blue-600" />
+                <span className="absolute left-1 h-4 w-4 rounded-full bg-white transition-transform peer-checked:translate-x-5" />
+              </span>
+            </label>
+            <div className="flex justify-between pt-1">
+              <button
+                type="button"
+                onClick={() => setCreateStep('RECIPIENT')}
+                className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 text-slate-700 text-sm font-semibold hover:bg-slate-50"
+              >
+                Back
+              </button>
+              <button
+                type="submit"
+                disabled={busy || !description.trim()}
+                className="min-h-[44px] px-5 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 disabled:opacity-50 inline-flex items-center gap-2 whitespace-nowrap"
+              >
+                Next
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
 
       {/* Creator Tasks Management List (Horizontal Task Boxes) */}
       <div className="space-y-3.5">
@@ -541,6 +544,7 @@ export const CreatorView: React.FC<CreatorViewProps> = React.memo(({
                 api={api}
                 maxPoints={maxPoints}
                 onSelectTask={onSelectTask}
+                onOpenTaskChat={onOpenTaskChat}
                 onEditTask={(taskToEdit) => openEditModal(taskToEdit, 'EDIT')}
                 onRepublishTask={(taskToRepublish) => openEditModal(taskToRepublish, 'REPUBLISH')}
                 onDeleteTask={(taskToDelete) => setDeletingTask(taskToDelete)}
@@ -562,17 +566,12 @@ export const CreatorView: React.FC<CreatorViewProps> = React.memo(({
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <h3 className="text-base font-bold text-slate-900 truncate">
-                  Rewards, Date &amp; Time
+                  {withTokens ? 'Rewards & Completion Deadline' : 'Completion Deadline'}
                 </h3>
                 <p className="text-xs text-slate-500 truncate">
-                  {title.trim()} ·{' '}
                   {taskType === 'INDIVIDUAL' && selectedUserObj
-                    ? `To ${selectedUserObj.name} (@${selectedUserObj.user_code})${
-                        isFixedAssignment ? ' · Fixed (Auto-Accepted)' : ''
-                      }`
-                    : selectedGroupObj
-                    ? `Group: ${selectedGroupObj.name}`
-                    : 'Group Task'}
+                    ? `To ${selectedUserObj.name} (@${selectedUserObj.user_code})`
+                    : `Group: ${selectedGroupObj?.name || 'Group Task'}`}
                 </p>
               </div>
               <button
@@ -586,92 +585,121 @@ export const CreatorView: React.FC<CreatorViewProps> = React.memo(({
             </div>
 
             <div className="p-5 space-y-4">
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs font-semibold text-slate-700">
-                    Reward Points
-                  </label>
-                  <div className="flex items-center gap-1">
-                    {[100, 250, 500, 1000].map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setRewardPoints(String(preset))}
-                        className={`px-2 py-0.5 rounded-md border text-[11px] font-mono font-semibold ${
-                          Number(rewardPoints) === preset
-                            ? 'border-blue-600 bg-blue-50 text-blue-700'
-                            : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-white'
-                        }`}
-                      >
-                        {preset}
-                      </button>
-                    ))}
+              {withTokens && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-slate-700">
+                      Reward Points
+                    </label>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {[100, 250, 500, 1000].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setRewardPoints(String(preset))}
+                          className={`px-2 py-0.5 rounded-md border text-[11px] font-mono font-semibold ${
+                            Number(rewardPoints) === preset
+                              ? 'border-blue-600 bg-blue-50 text-blue-700'
+                              : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-white'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="relative">
+                    <Coins className="w-4 h-4 text-blue-600 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      required
+                      type="number"
+                      min={10}
+                      value={rewardPoints}
+                      onChange={(e) => setRewardPoints(e.target.value)}
+                      className="w-full min-h-[44px] pl-9 pr-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
+                    />
                   </div>
                 </div>
-                <div className="relative">
-                  <Coins className="w-4 h-4 text-blue-600 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    required
-                    type="number"
-                    min={10}
-                    value={rewardPoints}
-                    onChange={(e) => setRewardPoints(e.target.value)}
-                    className="w-full min-h-[44px] pl-9 pr-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
-                  />
-                </div>
-              </div>
+              )}
 
               <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-700">Completion Deadline</span>
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     {(
                       [
-                        { label: '+2h', min: 120 },
-                        { label: '+24h', min: 1440 },
-                        { label: '+3d', min: 4320 },
+                        { label: '3 Hr.', min: 180 },
+                        { label: '6 Hr.', min: 360 },
+                        { label: '24 Hr.', min: 1440 },
+                        { label: '2 Days', min: 2880 },
                       ] as const
                     ).map((p) => (
                       <button
                         key={p.label}
                         type="button"
                         onClick={() => applyDeadlinePreset(p.min)}
-                        className="px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-[11px] font-mono font-semibold text-slate-600 hover:bg-white hover:border-blue-400 hover:text-blue-700"
+                        className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold ${
+                          deadlinePreset === p.min
+                            ? 'border-blue-600 bg-blue-50 text-blue-700'
+                            : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-white hover:border-blue-400 hover:text-blue-700'
+                        }`}
                       >
                         {p.label}
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      onClick={() => setDeadlinePreset(null)}
+                      className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold ${
+                        deadlinePreset === null
+                          ? 'border-blue-600 bg-blue-50 text-blue-700'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-white hover:border-blue-400 hover:text-blue-700'
+                      }`}
+                    >
+                      Custom
+                    </button>
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-500 mb-1">Date</label>
-                    <div className="relative">
-                      <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        required
-                        type="date"
-                        min={todayMinDate}
-                        value={deadlineDate}
-                        onChange={(e) => setDeadlineDate(e.target.value)}
-                        className="w-full min-h-[44px] pl-9 pr-3 rounded-lg border border-slate-300 text-sm"
-                      />
+                <p className="text-[11px] text-slate-500">
+                  Preset times start when the task is created. A custom date and time is fixed.
+                </p>
+                {deadlinePreset === null && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1">Date</label>
+                      <div className="relative">
+                        <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          required
+                          type="date"
+                          min={todayMinDate}
+                          value={deadlineDate}
+                          onChange={(e) => {
+                            setDeadlineDate(e.target.value);
+                            setDeadlinePreset(null);
+                          }}
+                          className="w-full min-h-[44px] pl-9 pr-3 rounded-lg border border-slate-300 text-sm"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1">Time</label>
+                      <div className="relative">
+                        <Clock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          required
+                          type="time"
+                          value={deadlineTime}
+                          onChange={(e) => {
+                            setDeadlineTime(e.target.value);
+                            setDeadlinePreset(null);
+                          }}
+                          className="w-full min-h-[44px] pl-9 pr-3 rounded-lg border border-slate-300 text-sm"
+                        />
+                      </div>
                     </div>
                   </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-500 mb-1">Time</label>
-                    <div className="relative">
-                      <Clock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        required
-                        type="time"
-                        value={deadlineTime}
-                        onChange={(e) => setDeadlineTime(e.target.value)}
-                        className="w-full min-h-[44px] pl-9 pr-3 rounded-lg border border-slate-300 text-sm"
-                      />
-                    </div>
-                  </div>
-                </div>
+                )}
               </div>
             </div>
 
@@ -728,20 +756,10 @@ export const CreatorView: React.FC<CreatorViewProps> = React.memo(({
 
             <div className="p-5 space-y-4 overflow-y-auto">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Task Title</label>
-                <input
-                  required
-                  type="text"
-                  value={editTitle}
-                  onChange={(e) => setEditTitle(e.target.value)}
-                  className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm"
-                />
-              </div>
-
-              <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Description</label>
                 <textarea
                   rows={3}
+                  required
                   value={editDescription}
                   onChange={(e) => setEditDescription(e.target.value)}
                   className="w-full p-3 rounded-lg border border-slate-300 text-sm"
@@ -760,7 +778,12 @@ export const CreatorView: React.FC<CreatorViewProps> = React.memo(({
                     <button
                       key={opt.id}
                       type="button"
-                      onClick={() => setEditTaskType(opt.id)}
+                      onClick={() => {
+                        setEditTaskType(opt.id);
+                        if (opt.id === 'INDIVIDUAL' && !editAssigneeId) {
+                          setEditAssigneeId(orgUsers[0]?.id || '');
+                        }
+                      }}
                       className={`min-h-[36px] px-3 py-1 text-xs font-semibold rounded-md transition-colors ${
                         editTaskType === opt.id
                           ? 'bg-white text-slate-900 shadow-sm'
@@ -779,13 +802,13 @@ export const CreatorView: React.FC<CreatorViewProps> = React.memo(({
                     className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm bg-white"
                   >
                     {editingTask.assignee_id &&
-                      !addedUsers.some((u) => u.id === editingTask.assignee_id) && (
+                      !orgUsers.some((u) => u.id === editingTask.assignee_id) && (
                         <option value={editingTask.assignee_id}>
                           {editingTask.assignee_name || editingTask.assignee_id} (@
                           {editingTask.assignee_user_code || editingTask.assignee_id})
                         </option>
                       )}
-                    {addedUsers.map((u) => (
+                    {orgUsers.map((u) => (
                       <option key={u.id} value={u.id}>
                         {u.name} (@{u.user_code})
                       </option>
@@ -808,43 +831,137 @@ export const CreatorView: React.FC<CreatorViewProps> = React.memo(({
                 )}
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Reward Points (increase or decrease before acceptance)
-                </label>
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-slate-700">Reward Points</label>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {[100, 250, 500, 1000].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={editWithoutTokens}
+                        onClick={() => setEditRewardPoints(String(preset))}
+                        className={`px-2.5 py-1 rounded-md border text-xs font-mono font-semibold ${
+                          editWithoutTokens
+                            ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+                            : Number(editRewardPoints) === preset
+                            ? 'border-blue-600 bg-blue-50 text-blue-700'
+                            : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-white'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <label className="block text-[11px] font-medium text-slate-500">Custom points</label>
                 <input
                   required
                   type="number"
-                  min={10}
+                  min={editWithoutTokens ? 0 : 10}
                   value={editRewardPoints}
+                  disabled={editWithoutTokens}
                   onChange={(e) => setEditRewardPoints(e.target.value)}
                   className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
                 />
+                <label className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 cursor-pointer">
+                  <span>
+                    <strong className="block text-xs text-slate-900">Without tokens</strong>
+                    <span className="block text-[11px] text-slate-600">Keep this task at 0 reward points.</span>
+                  </span>
+                  <span className="relative inline-flex shrink-0 items-center">
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      checked={editWithoutTokens}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setEditWithoutTokens(checked);
+                        setEditRewardPoints(checked ? '0' : '100');
+                      }}
+                      className="peer sr-only"
+                    />
+                    <span className="h-6 w-11 rounded-full bg-slate-300 transition-colors peer-checked:bg-blue-600 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-blue-600" />
+                    <span className="absolute left-1 h-4 w-4 rounded-full bg-white transition-transform peer-checked:translate-x-5" />
+                  </span>
+                </label>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Date</label>
-                  <input
-                    required
-                    type="date"
-                    min={todayMinDate}
-                    value={editDate}
-                    onChange={(e) => setEditDate(e.target.value)}
-                    className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Time</label>
-                  <input
-                    required
-                    type="time"
-                    value={editTime}
-                    onChange={(e) => setEditTime(e.target.value)}
-                    className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm"
-                  />
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-slate-700">Completion Deadline</label>
+                <p className="text-[11px] text-slate-500">
+                  Preset times start after the assignee accepts. A custom date and time is fixed.
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { label: '3 Hr.', minutes: 180 },
+                    { label: '6 Hr.', minutes: 360 },
+                    { label: '24 Hr.', minutes: 1440 },
+                    { label: '2 Days', minutes: 2880 },
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        const dt = toLocalDateAndTime(null, preset.minutes);
+                        setEditDate(dt.date);
+                        setEditTime(dt.time);
+                        setEditDeadlinePreset(preset.minutes);
+                      }}
+                      className={`px-2.5 py-1 rounded-md border text-xs font-semibold ${
+                        editDeadlinePreset === preset.minutes
+                          ? 'border-blue-600 bg-blue-50 text-blue-700'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-white'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setEditDeadlinePreset(null)}
+                    className={`px-2.5 py-1 rounded-md border text-xs font-semibold ${
+                      editDeadlinePreset === null
+                        ? 'border-blue-600 bg-blue-50 text-blue-700'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    Custom
+                  </button>
                 </div>
               </div>
+
+              {editDeadlinePreset === null && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Date</label>
+                    <input
+                      required
+                      type="date"
+                      min={todayMinDate}
+                      value={editDate}
+                      onChange={(e) => {
+                        setEditDate(e.target.value);
+                        setEditDeadlinePreset(null);
+                      }}
+                      className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Time</label>
+                    <input
+                      required
+                      type="time"
+                      value={editTime}
+                      onChange={(e) => {
+                        setEditTime(e.target.value);
+                        setEditDeadlinePreset(null);
+                      }}
+                      className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRightLeft,
   CalendarClock,
@@ -21,6 +21,7 @@ import {
   UserProfile,
 } from '../shared/types';
 import { ApiClient } from '../utils/apiClient';
+import { formatTaskDeadline } from '../utils/formatTaskDeadline';
 import { HorizontalTaskBox } from './HorizontalTaskBox';
 
 interface TaskHistoryViewProps {
@@ -31,11 +32,12 @@ interface TaskHistoryViewProps {
   totalBalance: number;
   api: ApiClient;
   onSelectTask: (task: TaskDTO) => void;
+  onOpenTaskChat: (task: TaskDTO) => void;
   onRefresh: () => Promise<void>;
   onToast: (msg: string, isError?: boolean) => void;
 }
 
-type HistoryCategory = 'COMPLETED' | 'CANCELLED' | 'TRANSFERRED';
+type HistoryCategory = 'COMPLETED' | 'CANCELLED' | 'TRANSFERRED' | 'TRANSFER_ACTIVITY';
 type HistoryFilter = 'ALL' | HistoryCategory;
 
 interface HistoryRecord {
@@ -59,10 +61,12 @@ const EVENT_LABELS: Record<string, string> = {
   TASK_DECLINED: 'Task Declined',
   TASK_STARTED: 'Work Started',
   TASK_UPDATED: 'Task Updated',
+  TASK_TIMING_PAUSED: 'Timing & Points Paused',
+  TASK_TIMING_RESUMED: 'Timing & Points Resumed',
   TASK_PAUSED: 'Task Paused',
   TASK_RESUMED: 'Work Resumed',
   TASK_BLOCKED: 'Task Blocked',
-  TASK_SUBMITTED: 'Submitted for Review',
+  TASK_SUBMITTED: 'Completion Requested',
   TASK_COMPLETED: 'Completed & Settled',
   TASK_REOPENED: 'Reopened / Revoked',
   TASK_CANCELLED: 'Task Cancelled',
@@ -72,6 +76,7 @@ const EVENT_LABELS: Record<string, string> = {
   TASK_ARCHIVED: 'Task Archived',
   TASK_TRANSFERRED: 'Transfer Requested',
   TASK_TRANSFER_ACCEPTED: 'Transferred to User',
+  TASK_TRANSFER_NOTICE: 'Transfer Status Updated',
   POINTS_CREDITED: 'Points Credited',
   POINTS_INCREASED: 'Points Increased',
   POINTS_DECREASED: 'Points Adjusted',
@@ -102,7 +107,7 @@ const STATUS_LABELS: Record<string, string> = {
   IN_PROGRESS: 'In Progress',
   PAUSED: 'Paused',
   BLOCKED: 'Blocked',
-  SUBMITTED: 'Submitted',
+  SUBMITTED: 'Awaiting Review',
   REOPENED: 'Reopened',
   COMPLETED: 'Completed',
   RETURNED: 'Returned',
@@ -164,12 +169,46 @@ interface TimelineEntry {
   tone: 'emerald' | 'rose' | 'blue' | 'amber' | 'slate';
 }
 
-function buildTaskTimeline(task: TaskDTO): TimelineEntry[] {
+function hasNearbyTransfer(times: number[], time: number): boolean {
+  if (!Number.isFinite(time)) return false;
+  let low = 0;
+  let high = times.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (times[middle] <= time - 2500) low = middle + 1;
+    else high = middle;
+  }
+  return low < times.length && times[low] < time + 2500;
+}
+
+export function buildTaskTimeline(task: TaskDTO): TimelineEntry[] {
   const entries: TimelineEntry[] = [];
   const rawFeed: ActivityFeedItemDTO[] = task.activity_log || [];
+  const transferTimes: Record<'TRANSFER_REQUESTED' | 'TRANSFER_ACCEPTED', number[]> = {
+    TRANSFER_REQUESTED: [],
+    TRANSFER_ACCEPTED: [],
+  };
+  if (rawFeed.some((item) => item.event_type === 'TASK_TRANSFERRED' || item.event_type === 'TASK_TRANSFER_ACCEPTED')) {
+    for (const step of task.transfer_path || []) {
+      if (step.action_type === 'TRANSFER_REQUESTED' || step.action_type === 'TRANSFER_ACCEPTED') {
+        const time = new Date(step.created_at).getTime();
+        if (Number.isFinite(time)) transferTimes[step.action_type].push(time);
+      }
+    }
+    transferTimes.TRANSFER_REQUESTED.sort((a, b) => a - b);
+    transferTimes.TRANSFER_ACCEPTED.sort((a, b) => a - b);
+  }
 
   for (const item of rawFeed) {
     const ev = item.event_type || 'TASK_UPDATED';
+    if (ev === 'TASK_TRANSFER_NOTICE') continue;
+    if (
+      (ev === 'TASK_TRANSFERRED' || ev === 'TASK_TRANSFER_ACCEPTED') &&
+      hasNearbyTransfer(
+        transferTimes[ev === 'TASK_TRANSFERRED' ? 'TRANSFER_REQUESTED' : 'TRANSFER_ACCEPTED'],
+        new Date(item.created_at).getTime()
+      )
+    ) continue;
     const tone: TimelineEntry['tone'] =
       ev.includes('COMPLETED') || ev.includes('CREDITED') || ev.includes('GRANTED')
         ? 'emerald'
@@ -207,14 +246,14 @@ function buildTaskTimeline(task: TaskDTO): TimelineEntry[] {
       ? `@${tp.to_user_id}`
       : null;
 
-    const alreadyInFeed = entries.some(
-      (e) =>
-        Math.abs(new Date(e.createdAt).getTime() - new Date(tp.created_at).getTime()) < 2500 &&
-        ((tp.action_type === 'TRANSFER_ACCEPTED' && e.label === 'Transferred to User') ||
-          (tp.action_type === 'TRANSFER_REQUESTED' && e.label === 'Transfer Requested') ||
-          (tp.action_type === 'ACCEPTED' && e.label === 'Task Accepted') ||
-          (tp.action_type === 'COMPLETED' && e.label === 'Completed & Settled'))
-    );
+    const alreadyInFeed =
+      (tp.action_type === 'ACCEPTED' || tp.action_type === 'COMPLETED') &&
+      entries.some(
+        (e) =>
+          ((tp.action_type === 'ACCEPTED' && e.label === 'Task Accepted') ||
+            (tp.action_type === 'COMPLETED' && e.label === 'Completed & Settled')) &&
+          Math.abs(new Date(e.createdAt).getTime() - new Date(tp.created_at).getTime()) < 2500
+      );
     if (alreadyInFeed) continue;
 
     let summary = '';
@@ -225,7 +264,9 @@ function buildTaskTimeline(task: TaskDTO): TimelineEntry[] {
     } else if (tp.action_type === 'ACCEPTED') {
       summary = `${toLabel || 'User'} accepted the task${tp.note ? ` — "${tp.note}"` : ''}`;
     } else if (tp.action_type === 'COMPLETED') {
-      summary = `Completed by ${toLabel || fromLabel || 'Assignee'}${tp.note ? ` — "${tp.note}"` : ''}`;
+      summary = tp.note?.startsWith('Completed by ')
+        ? `${tp.note}${toLabel ? ` (${toLabel})` : ''}`
+        : `Completed by ${toLabel || fromLabel || 'Assignee'}${tp.note ? ` — "${tp.note}"` : ''}`;
     } else {
       summary = `Created by ${fromLabel || task.creator_name || 'Creator'}${tp.note ? ` — "${tp.note}"` : ''}`;
     }
@@ -243,7 +284,7 @@ function buildTaskTimeline(task: TaskDTO): TimelineEntry[] {
       id: `path_${tp.id}`,
       label: TRANSFER_ACTION_LABELS[tp.action_type] || tp.action_type,
       summary,
-      actor: fromLabel || toLabel,
+      actor: tp.action_type === 'TRANSFER_ACCEPTED' ? toLabel : fromLabel || toLabel,
       createdAt: tp.created_at,
       tone,
     });
@@ -298,12 +339,34 @@ export const TaskHistoryView: React.FC<TaskHistoryViewProps> = React.memo(
     totalBalance,
     api,
     onSelectTask,
+    onOpenTaskChat,
     onRefresh,
     onToast,
   }) => {
     const [searchQuery, setSearchQuery] = useState('');
     const [outcomeFilter, setOutcomeFilter] = useState<HistoryFilter>('ALL');
     const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+    const [historyTasks, setHistoryTasks] = useState<TaskDTO[]>([]);
+    const [historyLoading, setHistoryLoading] = useState(true);
+    const [historyError, setHistoryError] = useState<string | null>(null);
+    const [retryVersion, setRetryVersion] = useState(0);
+
+    useEffect(() => {
+      let active = true;
+      setHistoryLoading(true);
+      setHistoryError(null);
+      api.request<{ tasks: TaskDTO[] }>('/tasks')
+        .then((result) => {
+          if (active) setHistoryTasks(result.tasks);
+        })
+        .catch((err: unknown) => {
+          if (active) setHistoryError(err instanceof Error ? err.message : 'Failed to load task history');
+        })
+        .finally(() => {
+          if (active) setHistoryLoading(false);
+        });
+      return () => { active = false; };
+    }, [api, tasks, retryVersion]);
 
     const toggleExpanded = (taskId: string) => {
       setExpandedIds((prev) => ({ ...prev, [taskId]: !prev[taskId] }));
@@ -311,40 +374,51 @@ export const TaskHistoryView: React.FC<TaskHistoryViewProps> = React.memo(
 
     const historyRecords = useMemo<HistoryRecord[]>(() => {
       const records: HistoryRecord[] = [];
-      for (const t of tasks) {
+      for (const t of historyTasks) {
         const isCompleted = t.status === 'COMPLETED';
         const isCancelled = CANCELLED_STATUSES.has(t.status);
 
-        const transferSteps = (t.transfer_path || []).filter(
+        const allTransferSteps = (t.transfer_path || []).filter((step) =>
+          step.action_type.startsWith('TRANSFER_')
+        );
+        const transferSteps = allTransferSteps.filter(
           (step) => step.action_type === 'TRANSFER_ACCEPTED'
         );
-        const myTransferOut =
-          [...transferSteps]
-            .reverse()
-            .find(
-              (step) =>
-                step.from_user_id === activeUser.id && step.to_user_id !== activeUser.id
-            ) || null;
+        const latestTransferActivity = allTransferSteps[allTransferSteps.length - 1] || null;
+        const myTransferOut = [...transferSteps]
+          .reverse()
+          .find(
+            (step) =>
+              step.from_user_id === activeUser.id && step.to_user_id !== activeUser.id
+          ) || null;
         const anyTransfer =
           t.creator_id === activeUser.id && transferSteps.length > 0
             ? transferSteps[transferSteps.length - 1]
             : null;
         const transferStep = myTransferOut || anyTransfer;
         const isTransferred = Boolean(transferStep);
+        const hasCreatorTransferActivity =
+          t.creator_id === activeUser.id && Boolean(latestTransferActivity);
 
-        if (!isCompleted && !isCancelled && !isTransferred) continue;
+        if (!isCompleted && !isCancelled && !isTransferred && !hasCreatorTransferActivity) continue;
 
         const category: HistoryCategory = isCompleted
           ? 'COMPLETED'
           : isCancelled
           ? 'CANCELLED'
-          : 'TRANSFERRED';
+          : isTransferred
+          ? 'TRANSFERRED'
+          : 'TRANSFER_ACTIVITY';
+        const historyTransferStep =
+          category === 'TRANSFER_ACTIVITY' ? latestTransferActivity : transferStep;
 
         const lastActivityMs = (t.activity_log || []).reduce(
           (max, item) => Math.max(max, new Date(item.created_at).getTime() || 0),
           0
         );
-        const transferMs = transferStep ? new Date(transferStep.created_at).getTime() || 0 : 0;
+        const transferMs = historyTransferStep
+          ? new Date(historyTransferStep.created_at).getTime() || 0
+          : 0;
         const updatedMs = new Date(t.updated_at).getTime() || 0;
 
         records.push({
@@ -353,13 +427,13 @@ export const TaskHistoryView: React.FC<TaskHistoryViewProps> = React.memo(
           isCompleted,
           isCancelled,
           isTransferred,
-          transferStep,
+          transferStep: historyTransferStep,
           sortTimeMs: Math.max(updatedMs, lastActivityMs, transferMs),
         });
       }
 
       return records.sort((a, b) => b.sortTimeMs - a.sortTimeMs);
-    }, [tasks, activeUser.id]);
+    }, [historyTasks, activeUser.id]);
 
     const {
       completedCount,
@@ -407,6 +481,7 @@ export const TaskHistoryView: React.FC<TaskHistoryViewProps> = React.memo(
         if (outcomeFilter === 'COMPLETED' && !rec.isCompleted) return false;
         if (outcomeFilter === 'CANCELLED' && !rec.isCancelled) return false;
         if (outcomeFilter === 'TRANSFERRED' && !rec.isTransferred) return false;
+        if (outcomeFilter === 'TRANSFER_ACTIVITY' && !rec.transferStep) return false;
         if (q) {
           const t = rec.task;
           const transferNames = (t.transfer_path || [])
@@ -423,12 +498,28 @@ export const TaskHistoryView: React.FC<TaskHistoryViewProps> = React.memo(
 
     const hasActiveFilter = Boolean(searchQuery.trim()) || outcomeFilter !== 'ALL';
 
+    if (historyLoading) {
+      return <p role="status" className="text-sm text-slate-600">Loading task history...</p>;
+    }
+
+    if (historyError) {
+      return (
+        <div role="alert" className="space-y-2 text-sm text-rose-700">
+          <p>Unable to load task history: {historyError}</p>
+          <button type="button" onClick={() => setRetryVersion((version) => version + 1)}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-slate-700">
+            Retry
+          </button>
+        </div>
+      );
+    }
+
     return (
       <div className="space-y-6">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Task History</h1>
           <p className="mt-0.5 text-sm text-slate-500">
-            Completed, cancelled, and transferred task records with due date tracking and full activity logs.
+            Completed, cancelled, and transfer activity with due date tracking and full activity logs.
           </p>
         </div>
 
@@ -533,6 +624,7 @@ export const TaskHistoryView: React.FC<TaskHistoryViewProps> = React.memo(
                   { id: 'COMPLETED', label: `Completed (${completedCount})` },
                   { id: 'CANCELLED', label: `Cancelled (${cancelledCount})` },
                   { id: 'TRANSFERRED', label: `Transferred (${transferredCount})` },
+                  { id: 'TRANSFER_ACTIVITY', label: 'Transfer Activity' },
                 ] as const
               ).map((opt) => (
                 <button
@@ -557,10 +649,10 @@ export const TaskHistoryView: React.FC<TaskHistoryViewProps> = React.memo(
           <div className="bg-white border border-slate-200/80 rounded-2xl p-10 text-center shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
             <History className="w-8 h-8 text-slate-400 mx-auto" />
             <h3 className="mt-3 text-base font-semibold text-slate-900">
-              No completed, cancelled, or transferred tasks yet
+              No completed, cancelled, or transfer activity yet
             </h3>
             <p className="mt-1 text-sm text-slate-500 max-w-md mx-auto">
-              Active and pending tasks stay on your Dashboard. Once a task is completed, cancelled, or transferred to another user, its full record and activity timeline appear here.
+              Active tasks stay on your Dashboard. Completed, cancelled, and creator-visible transfer activity appear here with their full timeline.
             </p>
           </div>
         ) : filteredRecords.length === 0 ? (
@@ -594,11 +686,17 @@ export const TaskHistoryView: React.FC<TaskHistoryViewProps> = React.memo(
                   : t.updated_at;
               const dueDelta = formatDueDelta(t.completion_deadline, refTimestamp);
 
-              const transferTarget = rec.transferStep
-                ? `${rec.transferStep.to_user_name || rec.transferStep.to_user_id}${
+              let transferTarget: string | null = null;
+              if (rec.transferStep) {
+                if (rec.transferStep.to_user_name || rec.transferStep.to_user_id) {
+                  transferTarget = `${rec.transferStep.to_user_name || rec.transferStep.to_user_id}${
                     rec.transferStep.to_user_code ? ` (@${rec.transferStep.to_user_code})` : ''
-                  }`
-                : null;
+                  }`;
+                } else {
+                  const groupName = rec.transferStep.note?.match(/^Transferred to group "([^"]+)"/)?.[1];
+                  transferTarget = groupName ? `group ${groupName}` : null;
+                }
+              }
 
               return (
                 <div
@@ -624,6 +722,12 @@ export const TaskHistoryView: React.FC<TaskHistoryViewProps> = React.memo(
                         <span className="inline-flex items-center gap-1.5 font-semibold text-blue-700">
                           <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
                           <span>Transferred to {transferTarget || 'another user'}</span>
+                        </span>
+                      )}
+                      {rec.category === 'TRANSFER_ACTIVITY' && rec.transferStep && (
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-blue-700">
+                          <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
+                          <span>{TRANSFER_ACTION_LABELS[rec.transferStep.action_type]}</span>
                         </span>
                       )}
 
@@ -675,7 +779,7 @@ export const TaskHistoryView: React.FC<TaskHistoryViewProps> = React.memo(
                         <CalendarClock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         <span>Due:</span>
                         <strong className="font-mono font-medium text-slate-800 tabular-nums">
-                          {formatDateTime(t.completion_deadline)}
+                          {formatTaskDeadline(t.completion_deadline)}
                         </strong>
                       </span>
                       <span className={`font-medium ${dueDelta.tone}`}>({dueDelta.label})</span>
@@ -692,6 +796,7 @@ export const TaskHistoryView: React.FC<TaskHistoryViewProps> = React.memo(
                       maxPoints={maxPoints}
                       creditedPoints={credited}
                       onSelectTask={onSelectTask}
+                      onOpenTaskChat={onOpenTaskChat}
                       onRefresh={onRefresh}
                       onToast={onToast}
                     />
@@ -747,14 +852,14 @@ export const TaskHistoryView: React.FC<TaskHistoryViewProps> = React.memo(
                               Completion Due
                             </div>
                             <div className="mt-0.5 font-mono text-slate-800 tabular-nums">
-                              {formatDateTime(t.completion_deadline)}
+                              {formatTaskDeadline(t.completion_deadline)}
                             </div>
                             <div className={`font-medium ${dueDelta.tone}`}>{dueDelta.label}</div>
                           </div>
 
                           <div>
                             <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                              {rec.category === 'TRANSFERRED'
+                              {rec.category === 'TRANSFERRED' || rec.category === 'TRANSFER_ACTIVITY'
                                 ? 'Transferred On'
                                 : rec.category === 'COMPLETED'
                                 ? 'Completed On'
@@ -766,6 +871,8 @@ export const TaskHistoryView: React.FC<TaskHistoryViewProps> = React.memo(
                             <div className="text-slate-500 truncate">
                               {rec.category === 'TRANSFERRED' && transferTarget
                                 ? `To ${transferTarget}`
+                                : rec.category === 'TRANSFER_ACTIVITY' && transferTarget
+                                ? `Target: ${transferTarget}`
                                 : t.assignee_name
                                 ? `Holder: ${t.assignee_name}`
                                 : 'Unassigned'}

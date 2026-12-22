@@ -8,6 +8,7 @@ import {
 import { getEventDefinition, interpolateTemplate } from './eventRegistry.ts';
 import { computeDeterministicPriority, isPersistentWarningPriority } from './priorityEngine.ts';
 import { resolveAuthorizedRecipients } from './router.ts';
+import { enqueueWebPush } from './webPush.ts';
 
 export type RealtimeBroadcaster = (
   userIds: string[],
@@ -66,7 +67,8 @@ export function publishSystemEvent(
 
 export function availableActionsForEvent(
   eventType: string,
-  task?: { id: string; task_type: string; status: string } | null
+  task?: { id: string; task_type: string; status: string } | null,
+  payload?: Record<string, unknown>
 ): NotificationActionType[] {
   const actions = new Set<NotificationActionType>();
   if (task) {
@@ -79,28 +81,25 @@ export function availableActionsForEvent(
     case BUILTIN_EVENTS.TASK_ASSIGNED:
     case BUILTIN_EVENTS.GROUP_TASK_ASSIGNED:
     case BUILTIN_EVENTS.AI_TASK_RECOMMENDED:
-      if (!task || ['PUBLISHED', 'ASSIGNED'].includes(task.status)) {
-        actions.add('ACCEPT_TASK');
-        if (eventType === BUILTIN_EVENTS.TASK_ASSIGNED) {
-          actions.add('DECLINE_TASK');
-        }
-      }
       if (eventType === BUILTIN_EVENTS.GROUP_TASK_ASSIGNED) {
         actions.add('OPEN_GROUP');
       }
       break;
     case BUILTIN_EVENTS.TASK_TRANSFERRED:
-      actions.add('ACCEPT_TASK');
-      actions.add('DECLINE_TASK');
       break;
     case BUILTIN_EVENTS.TASK_SUBMITTED:
     case BUILTIN_EVENTS.APPROVAL_REQUESTED:
     case BUILTIN_EVENTS.VERIFICATION_REQUESTED:
     case BUILTIN_EVENTS.REWARD_VERIFICATION_PENDING:
     case BUILTIN_EVENTS.AI_APPROVAL_REQUIRED:
-      actions.add('REVIEW_SUBMISSION');
-      actions.add('APPROVE_TASK');
-      actions.add('REJECT_TASK');
+      if (typeof payload?.modifyRequestId === 'string') {
+        actions.add('APPROVE_TASK');
+        actions.add('REJECT_TASK');
+      } else {
+        actions.add('REVIEW_SUBMISSION');
+        actions.add('APPROVE_TASK');
+        actions.add('REJECT_TASK');
+      }
       break;
     case BUILTIN_EVENTS.TASK_RETURNED:
     case BUILTIN_EVENTS.TASK_EXPIRED:
@@ -131,8 +130,14 @@ export function availableActionsForEvent(
       actions.add('REPLY_TO_COMMENT');
       break;
     case BUILTIN_EVENTS.GROUP_ANNOUNCEMENT:
+    case BUILTIN_EVENTS.GROUP_CREATED:
     case BUILTIN_EVENTS.GROUP_MEMBER_ADDED:
+    case BUILTIN_EVENTS.GROUP_ROLE_CHANGED:
       actions.add('OPEN_GROUP');
+      break;
+    case 'USER_ADD_REQUESTED':
+      actions.add('ACCEPT_USER_REQUEST');
+      actions.add('REJECT_USER_REQUEST');
       break;
     case BUILTIN_EVENTS.ACCEPTANCE_DEADLINE_APPROACHING:
     case BUILTIN_EVENTS.COMPLETION_DEADLINE_APPROACHING:
@@ -302,11 +307,10 @@ export function processOutboxEvents(
           def?.title_template || `${evt.event_type}: {{taskTitle}}`,
           templateVars
         );
-        const body = interpolateTemplate(
+        let body = interpolateTemplate(
           def?.body_template || 'Activity recorded in workspace.',
           templateVars
         );
-
         const defaultPriority: PriorityLevel = def?.default_priority || 'P3_NORMAL';
         const basePriority = computeDeterministicPriority(db, {
           orgId: evt.org_id,
@@ -368,7 +372,7 @@ export function processOutboxEvents(
         });
 
         const notifId = `notif_${crypto.randomUUID()}`;
-        const actions = availableActionsForEvent(evt.event_type, task ?? null);
+        const actions = availableActionsForEvent(evt.event_type, task ?? null, payload);
         const now = new Date().toISOString();
         const expiresAt =
           task?.completion_deadline || new Date(Date.now() + 7 * 24 * 3600_000).toISOString();
@@ -466,6 +470,8 @@ export function processOutboxEvents(
             now,
             now
           );
+
+          enqueueWebPush(db, rec.user_id, notifId, now);
 
           // Log multi-channel delivery attempts (IN_APP_WS, FCM_ANDROID, APNS_IOS)
           for (const tok of tokens) {

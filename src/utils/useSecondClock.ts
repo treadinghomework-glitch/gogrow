@@ -62,10 +62,19 @@ function getSnapshot(): number {
   return currentNowMs;
 }
 
+function subscribeDisabled(): () => void {
+  return () => {};
+}
+
+function getDisabledSnapshot(): number {
+  return 0;
+}
+
 /**
  * Shared 1-second clock hook backed by a single global interval that automatically
  * pauses when the browser tab is hidden so only subscribed timers re-render.
  */
-export function useSecondClock(): number {
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+export function useSecondClock(enabled = true): number {
+  const getCurrentSnapshot = enabled ? getSnapshot : getDisabledSnapshot;
+  return useSyncExternalStore(enabled ? subscribe : subscribeDisabled, getCurrentSnapshot, getCurrentSnapshot);
 }

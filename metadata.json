@@ -1,8 +1,0 @@
-{
-  "name": "PulseGrid",
-  "description": "AI Task Marketplace, Group Management, Dynamic Points, and Universal Real-Time Notification & Activity Alert Engine.",
-  "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
-}

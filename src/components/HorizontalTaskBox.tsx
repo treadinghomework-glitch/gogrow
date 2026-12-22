@@ -1,16 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  AlertOctagon,
   AlertTriangle,
   Calendar,
   Check,
-  CheckCircle2,
+  Clock,
   FileText,
   Lock,
   MessageSquare,
-  Pause,
   Pencil,
-  Play,
   RefreshCw,
   RotateCcw,
   Send,
@@ -20,17 +17,22 @@ import {
   X,
 } from 'lucide-react';
 import {
+  COMPLETABLE_TASK_STATUSES,
   GroupDTO,
-  TaskChatParticipantDTO,
-  TaskCommentDTO,
   TaskDTO,
+  TaskNoteDTO,
+  UserConnectionDTO,
+  UserLookupResultDTO,
   UserProfile,
 } from '../shared/types';
 import { ApiClient } from '../utils/apiClient';
+import { getTaskDeadlineDisplay, taskHasRunningDeadline } from '../utils/formatTaskDeadline';
 import { TaskMetricLines } from './TaskMetricLines';
+import { useSecondClock } from '../utils/useSecondClock';
 
 interface HorizontalTaskBoxProps {
   task: TaskDTO;
+  dashboardSection?: 'assigned' | 'mine';
   activeUser: UserProfile;
   groups: GroupDTO[];
   api: ApiClient;
@@ -43,40 +45,58 @@ interface HorizontalTaskBoxProps {
   onEditTask?: (task: TaskDTO) => void;
   onRepublishTask?: (task: TaskDTO) => void;
   onDeleteTask?: (task: TaskDTO) => void;
+  onOpenTaskChat: (task: TaskDTO) => void;
   onRefresh: () => Promise<void>;
   onToast: (msg: string, isError?: boolean) => void;
 }
 
 const PRE_ACCEPTANCE_STATUSES = ['DRAFT', 'PUBLISHED', 'ASSIGNED', 'RETURNED', 'EXPIRED'];
 
+function getLocalDateTimeInputs(deadline: string | null) {
+  const parsed = deadline ? new Date(deadline) : new Date(Date.now() + 120 * 60_000);
+  const date = Number.isNaN(parsed.getTime()) ? new Date(Date.now() + 120 * 60_000) : parsed;
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return {
+    date: `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`,
+    time: `${pad(date.getHours())}:${pad(date.getMinutes())}`,
+  };
+}
+
 const STATUS_LABELS: Record<string, string> = {
   ACCEPTED: 'Accepted',
   IN_PROGRESS: 'In Progress',
   PAUSED: 'Paused',
   BLOCKED: 'Blocked',
-  SUBMITTED: 'Submitted',
+  SUBMITTED: 'Awaiting Review',
   REOPENED: 'Reopened',
   COMPLETED: 'Completed',
   CANCELLED: 'Cancelled',
 };
 
-function formatDateTimeLabel(iso?: string | null): string {
-  if (!iso) return 'No deadline';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return 'No deadline';
-  return d.toLocaleString([], {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-}
+export const TaskDeadline: React.FC<{ task: TaskDTO }> = React.memo(({ task }) => {
+  const nowMs = useSecondClock(taskHasRunningDeadline(task));
+  const deadlineDisplay = getTaskDeadlineDisplay(task, nowMs);
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-1 gap-y-0.5 font-mono text-[11px] tabular-nums text-slate-500">
+      <Calendar className="w-3 h-3 text-slate-400 shrink-0" />
+      <span>{deadlineDisplay.label}</span>
+      {deadlineDisplay.remaining && (
+        <>
+          <Clock className="w-3 h-3 text-slate-400 shrink-0" />
+          <span className={deadlineDisplay.remaining.startsWith('Overdue') ? 'font-bold text-red-600' : 'font-bold text-blue-700'}>
+            {deadlineDisplay.remaining}
+          </span>
+        </>
+      )}
+    </span>
+  );
+});
+TaskDeadline.displayName = 'TaskDeadline';
 
 export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
   ({
     task,
+    dashboardSection,
     activeUser,
     groups,
     api,
@@ -89,88 +109,65 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
     onEditTask,
     onRepublishTask,
     onDeleteTask,
+    onOpenTaskChat,
     onRefresh,
     onToast,
   }) => {
     const [busy, setBusy] = useState(false);
-    const [openPanel, setOpenPanel] = useState<'none' | 'note' | 'message' | 'pause'>('none');
+    const [openPanel, setOpenPanel] = useState<
+      'none' | 'note' | 'transfer' | 'adjust' | 'confirm-complete' | 'reward-recipient'
+    >('none');
 
-    // Inline Note composer state (simple note box + Save only)
     const [noteBody, setNoteBody] = useState('');
+    const [notes, setNotes] = useState<TaskNoteDTO[]>([]);
+    const [loadingNotes, setLoadingNotes] = useState(false);
+    const [notesError, setNotesError] = useState('');
+    const [notesVersion, setNotesVersion] = useState(0);
 
-    // Inline Pause Request reason state
-    const [pauseReason, setPauseReason] = useState('');
-
-    // Inline Per-Task Direct Chat (Writer <-> Task Creator) state
-    const [messages, setMessages] = useState<TaskCommentDTO[]>([]);
-    const [chatParticipants, setChatParticipants] = useState<TaskChatParticipantDTO[]>([]);
-    const [selectedParticipantId, setSelectedParticipantId] = useState<string>('');
-    const [loadingMessages, setLoadingMessages] = useState(false);
-    const [messageText, setMessageText] = useState('');
+    const [transferUsers, setTransferUsers] = useState<UserConnectionDTO['other_user'][]>([]);
+    const [loadingTransferUsers, setLoadingTransferUsers] = useState(false);
+    const [transferSearch, setTransferSearch] = useState('');
+    const [transferSearchResults, setTransferSearchResults] = useState<UserLookupResultDTO[]>([]);
+    const [searchingTransferUsers, setSearchingTransferUsers] = useState(false);
+    const [selectedSearchUser, setSelectedSearchUser] = useState<UserLookupResultDTO | null>(null);
+    const [transferTarget, setTransferTarget] = useState('');
+    const [transferNote, setTransferNote] = useState('');
+    const [rewardInput, setRewardInput] = useState('');
+    const [rewardReason, setRewardReason] = useState('');
+    const [deadlineDate, setDeadlineDate] = useState('');
+    const [deadlineTime, setDeadlineTime] = useState('');
+    const [rewardAmounts, setRewardAmounts] = useState<Record<string, string>>({});
+    const [rewardMembers, setRewardMembers] = useState<Array<{ id: string; name: string }>>([]);
+    const [loadingRewardMembers, setLoadingRewardMembers] = useState(false);
 
     const isIncomingTransfer = task.pending_transfer_to_id === activeUser.id;
     const isCurrentHolder = task.assignee_id === activeUser.id;
     const isCreator = task.creator_id === activeUser.id;
-    const isGroupTask = task.task_type === 'GROUP' && Boolean(task.group_id);
-    const taskGroupName =
-      task.group_name ||
-      groups.find((g) => g.id === task.group_id)?.name ||
-      'Group';
+    const isGroupLifecycle = task.task_type === 'GROUP';
+    const groupName = task.group_name || groups.find((group) => group.id === task.group_id)?.name || task.group_id;
+    const dashboardName = isGroupLifecycle
+      ? groupName || 'Unassigned group'
+      : dashboardSection === 'assigned'
+        ? task.assignee_name || task.assignee_id || 'Unassigned'
+        : task.creator_name || task.creator_id;
     const isPreAcceptance = PRE_ACCEPTANCE_STATUSES.includes(task.status);
     const isGroupMember = Boolean(
       task.group_id && groups.some((g) => g.id === task.group_id)
     );
-    const isVerifierOrApprover =
-      isCreator ||
-      task.verifier_id === activeUser.id ||
-      task.approver_id === activeUser.id;
-
-    const canAcceptTask =
+    const canOpenTransferControls =
       !task.pending_transfer_to_id &&
-      ['PUBLISHED', 'ASSIGNED'].includes(task.status) &&
-      ((task.task_type === 'GROUP' && (isGroupMember || isCreator)) ||
-        (task.task_type === 'INDIVIDUAL' && (!task.assignee_id || task.assignee_id === activeUser.id)));
+      ((isCreator && !['SUBMITTED', 'COMPLETED', 'CANCELLED', 'ARCHIVED', 'RETURNED', 'EXPIRED', 'DRAFT'].includes(task.status)) ||
+        (isCurrentHolder && !isGroupLifecycle &&
+          !isCreator &&
+          ['PUBLISHED', 'ASSIGNED', 'ACCEPTED', 'IN_PROGRESS', 'PAUSED', 'BLOCKED', 'REOPENED'].includes(task.status)));
 
-    const isActiveLifecycle = [
-      'ACCEPTED',
-      'IN_PROGRESS',
-      'PAUSED',
-      'BLOCKED',
-      'REOPENED',
-      'SUBMITTED',
-    ].includes(task.status);
-
-    const pendingModifyOrPause = (task.modify_requests || []).find((mr) => mr.status === 'PENDING');
-    const isPendingPauseRequest = pendingModifyOrPause?.request_type === 'PAUSE';
-
-    let statusOptions: string[] = [];
-    if (isActiveLifecycle && !task.pending_transfer_to_id) {
-      if (task.status === 'SUBMITTED') {
-        // Submitted tasks use dedicated Accept / Revoke / Decline review actions
-        statusOptions = [];
-      } else if (isCurrentHolder && !isCreator) {
-        // Non-creator task holders must use Request Pause instead of direct PAUSED
-        statusOptions = ['ACCEPTED', 'IN_PROGRESS', 'BLOCKED', 'SUBMITTED'];
-        if (isVerifierOrApprover) {
-          statusOptions.push('COMPLETED');
-        }
-      } else if (isCurrentHolder && isCreator) {
-        statusOptions = ['ACCEPTED', 'IN_PROGRESS', 'PAUSED', 'BLOCKED', 'SUBMITTED', 'COMPLETED'];
-      } else if (isVerifierOrApprover) {
-        statusOptions = [
-          'ACCEPTED',
-          'IN_PROGRESS',
-          'PAUSED',
-          'BLOCKED',
-          'REOPENED',
-          'COMPLETED',
-          'CANCELLED',
-        ];
-      }
-      if (statusOptions.length > 0 && !statusOptions.includes(task.status)) {
-        statusOptions = [task.status, ...statusOptions];
-      }
-    }
+    const pendingModifyRequest = (task.modify_requests || []).find(
+      (mr) => mr.status === 'PENDING' && mr.request_type !== 'PAUSE'
+    );
+    const canCancelTask =
+      !task.pending_transfer_to_id &&
+      task.status === 'IN_PROGRESS' &&
+      isCreator;
 
     const shouldBlink =
       !reducedMotion && blinkingEnabled && (task.has_unread_alert || isIncomingTransfer);
@@ -179,38 +176,6 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
       !['COMPLETED', 'CANCELLED'].includes(task.status) &&
       new Date(task.completion_deadline!).getTime() - Date.now() < 1800_000;
     const isCritical = Boolean(task.has_critical_alert || isDeadlineSoon);
-
-    const handleAccept = async (e: React.MouseEvent) => {
-      e.stopPropagation();
-      setBusy(true);
-      try {
-        await api.request(`/tasks/${task.id}/accept`, { method: 'POST' });
-        onToast(
-          isIncomingTransfer
-            ? `Accepted transferred task "${task.title}"`
-            : `Accepted "${task.title}"`
-        );
-        await onRefresh();
-      } catch (err) {
-        onToast(err instanceof Error ? err.message : 'Unable to accept task', true);
-      } finally {
-        setBusy(false);
-      }
-    };
-
-    const handleDeclineTransfer = async (e: React.MouseEvent) => {
-      e.stopPropagation();
-      setBusy(true);
-      try {
-        await api.request(`/tasks/${task.id}/transfer/decline`, { method: 'POST' });
-        onToast(`Declined transfer of "${task.title}"`);
-        await onRefresh();
-      } catch (err) {
-        onToast(err instanceof Error ? err.message : 'Unable to decline transfer', true);
-      } finally {
-        setBusy(false);
-      }
-    };
 
     const handleStatusChange = async (nextStatus: string, e?: React.MouseEvent) => {
       if (e) e.stopPropagation();
@@ -230,28 +195,59 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
       }
     };
 
-    const handleSendPauseRequest = async (e: React.FormEvent) => {
+    const handleUpdateReward = async (e: React.FormEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      if (!pauseReason.trim()) {
-        onToast('Please enter a reason note for requesting to pause this task.', true);
+      const newPoints = Math.round(Number(rewardInput));
+      if (!Number.isFinite(newPoints) || newPoints < 10) {
+        onToast('Reward points must be at least 10.', true);
         return;
       }
+
       setBusy(true);
       try {
-        await api.request(`/tasks/${task.id}/modify-requests`, {
-          method: 'POST',
+        await api.request(`/tasks/${task.id}/reward`, {
+          method: 'PATCH',
           body: JSON.stringify({
-            request_type: 'PAUSE',
-            reason: pauseReason.trim(),
+            newPoints,
+            reason: rewardReason.trim() || 'Creator reward adjustment',
           }),
         });
-        setPauseReason('');
         setOpenPanel('none');
-        onToast('Pause request sent to task creator with your reason note');
+        onToast('Reward points updated');
         await onRefresh();
       } catch (err) {
-        onToast(err instanceof Error ? err.message : 'Unable to send pause request', true);
+        onToast(err instanceof Error ? err.message : 'Failed to update reward points', true);
+      } finally {
+        setBusy(false);
+      }
+    };
+
+    const handleUpdateDeadline = async (e: React.FormEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const deadline = new Date(`${deadlineDate}T${deadlineTime}:00`);
+      if (
+        !deadlineDate ||
+        !deadlineTime ||
+        Number.isNaN(deadline.getTime()) ||
+        deadline.getTime() <= Date.now()
+      ) {
+        onToast('Choose a future completion date and time.', true);
+        return;
+      }
+
+      setBusy(true);
+      try {
+        await api.request(`/tasks/${task.id}/deadline`, {
+          method: 'PATCH',
+          body: JSON.stringify({ completion_deadline: deadline.toISOString() }),
+        });
+        setOpenPanel('none');
+        onToast('Task deadline updated');
+        await onRefresh();
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : 'Failed to update task deadline', true);
       } finally {
         setBusy(false);
       }
@@ -266,22 +262,44 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
       try {
         await api.request(`/tasks/${task.id}/submission-review`, {
           method: 'POST',
-          body: JSON.stringify({ decision }),
+          body: JSON.stringify({
+            decision,
+            ...(decision === 'ACCEPT' && task.task_type === 'GROUP' && task.current_points > 0
+              ? { rewards: Object.entries(rewardAmounts).filter(([, value]) => value.trim() !== '')
+                .map(([userId, value]) => ({ userId, points: Number(value) })) }
+              : {}),
+          }),
         });
+        setOpenPanel('none');
         onToast(
           decision === 'ACCEPT'
-            ? `Submission accepted — "${task.title}" completed`
+            ? `Completion accepted — "${task.title}" completed`
             : decision === 'REVOKE'
-            ? `Submission revoked — "${task.title}" returned to user before submission stage`
-            : `Submission declined — "${task.title}" returned to user before submission stage`
+            ? `Completion request revoked — "${task.title}" returned to the holder`
+            : `Completion declined — "${task.title}" returned to the holder`
         );
         await onRefresh();
       } catch (err) {
-        onToast(err instanceof Error ? err.message : 'Unable to review submission', true);
+        onToast(err instanceof Error ? err.message : 'Unable to review completion', true);
       } finally {
         setBusy(false);
       }
     };
+
+    useEffect(() => {
+      if (openPanel !== 'reward-recipient') return;
+      let active = true;
+      setLoadingRewardMembers(true);
+      setRewardAmounts({});
+      setRewardMembers([]);
+      api.request<{ members: Array<{ id: string; name: string }> }>(`/tasks/${task.id}/reward-members`)
+        .then((result) => { if (active) setRewardMembers(result.members); })
+        .catch((error: unknown) => {
+          if (active) onToast(error instanceof Error ? error.message : 'Unable to load group members', true);
+        })
+        .finally(() => { if (active) setLoadingRewardMembers(false); });
+      return () => { active = false; };
+    }, [api, onToast, openPanel, task.id]);
 
     const handleCompleteWorkflowStep = async (e: React.MouseEvent, stepId: string) => {
       e.stopPropagation();
@@ -300,65 +318,152 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
       }
     };
 
-    const loadTaskMessages = async () => {
-      setLoadingMessages(true);
-      try {
-        const res = await api.request<{
-          comments: TaskCommentDTO[];
-          participants?: TaskChatParticipantDTO[];
-        }>(`/tasks/${encodeURIComponent(task.id)}/comments`);
-        setMessages(res.comments || []);
-        const parts = res.participants || [];
-        setChatParticipants(parts);
-        setSelectedParticipantId((prev) => {
-          if (prev && parts.some((p) => p.id === prev)) return prev;
-          return parts[0]?.id || (isCreator ? task.assignee_id || '' : task.creator_id);
-        });
-      } catch {
-        // ignore transient
-      } finally {
-        setLoadingMessages(false);
-      }
-    };
-
-    // Real-time task message listener so creator & writer see messages live in this task's chat
     useEffect(() => {
-      if (openPanel !== 'message') return;
-      const handler = (ev: Event) => {
-        const detail = (ev as CustomEvent<{ taskId?: string; comment?: TaskCommentDTO }>).detail;
-        if (!detail || detail.taskId !== task.id) return;
-        const incoming = detail.comment;
-        if (incoming && incoming.id) {
-          setMessages((prev) => (prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming]));
+      if (openPanel !== 'note') return;
+      let active = true;
+      setLoadingNotes(true);
+      setNotesError('');
+      const load = async () => {
+        try {
+          const result = await api.request<{ notes: TaskNoteDTO[] }>(
+            `/notes?taskId=${encodeURIComponent(task.id)}`
+          );
+          if (!active) return;
+          setNotes(result.notes);
+          const unread = result.notes.filter((note) => !note.is_read);
+          if (unread.length) {
+            await api.request(`/tasks/${encodeURIComponent(task.id)}/notes/read`, {
+              method: 'POST',
+              body: JSON.stringify({ noteIds: unread.map((note) => note.id) }),
+            });
+            if (active) await onRefresh();
+          }
+        } catch (error) {
+          if (active) setNotesError(error instanceof Error ? error.message : 'Unable to load task notes.');
+        } finally {
+          if (active) setLoadingNotes(false);
         }
-        void loadTaskMessages();
       };
-      window.addEventListener('pulsegrid:task_message', handler);
-      return () => window.removeEventListener('pulsegrid:task_message', handler);
-      // eslint-disable-next-line react-hooks/exhaustive-deps
+      void load();
+      return () => { active = false; };
+    }, [api, task.id, openPanel, notesVersion, onRefresh]);
+
+    useEffect(() => {
+      if (openPanel !== 'note') return;
+      const handler = (event: Event) => {
+        const detail = (event as CustomEvent<{ taskId?: string }>).detail;
+        if (detail?.taskId === task.id) setNotesVersion((version) => version + 1);
+      };
+      window.addEventListener('pulsegrid:task_note', handler);
+      return () => window.removeEventListener('pulsegrid:task_note', handler);
     }, [openPanel, task.id]);
 
-    const visibleTaskMessages = useMemo(() => {
-      if (isGroupTask) return messages;
-      if (!isCreator) return messages;
-      if (!selectedParticipantId) return messages;
-      return messages.filter(
-        (m) =>
-          m.author_id === selectedParticipantId ||
-          m.recipient_id === selectedParticipantId ||
-          !m.recipient_id
-      );
-    }, [messages, isGroupTask, isCreator, selectedParticipantId]);
-
-    const togglePanel = (e: React.MouseEvent, panel: 'note' | 'message' | 'pause') => {
+    const togglePanel = (
+      e: React.MouseEvent,
+      panel: 'note' | 'confirm-complete' | 'reward-recipient'
+    ) => {
       e.stopPropagation();
       if (openPanel === panel) {
         setOpenPanel('none');
       } else {
         setOpenPanel(panel);
-        if (panel === 'message') {
-          void loadTaskMessages();
+      }
+    };
+
+    const toggleTransferPanel = async (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (openPanel === 'transfer') {
+        setOpenPanel('none');
+        return;
+      }
+      setOpenPanel('transfer');
+      setLoadingTransferUsers(true);
+      try {
+        const result = await api.request<{ connections: UserConnectionDTO[] }>('/connections');
+        const acceptedUsers = result.connections
+          .filter((connection) => connection.status === 'ACCEPTED')
+          .map((connection) => connection.other_user);
+        setTransferUsers(acceptedUsers);
+        const availableTargets = [
+          ...acceptedUsers.map((user) => `user:${user.id}`),
+          ...groups.map((group) => `group:${group.id}`),
+        ];
+        setTransferTarget((current) =>
+          availableTargets.includes(current)
+            ? current
+            : availableTargets[0] || ''
+        );
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : 'Unable to load accepted users', true);
+      } finally {
+        setLoadingTransferUsers(false);
+      }
+    };
+
+    useEffect(() => {
+      const query = transferSearch.trim();
+      if (openPanel !== 'transfer' || query.length < 2) {
+        setTransferSearchResults([]);
+        setSearchingTransferUsers(false);
+        return;
+      }
+      let cancelled = false;
+      setSearchingTransferUsers(true);
+      const timer = setTimeout(async () => {
+        try {
+          const result = await api.request<{ users: UserLookupResultDTO[] }>(
+            `/users/lookup?q=${encodeURIComponent(query)}`
+          );
+          if (!cancelled) setTransferSearchResults(result.users);
+        } catch (err) {
+          if (!cancelled) {
+            setTransferSearchResults([]);
+            onToast(err instanceof Error ? err.message : 'Unable to search users', true);
+          }
+        } finally {
+          if (!cancelled) setSearchingTransferUsers(false);
         }
+      }, 250);
+      return () => {
+        cancelled = true;
+        clearTimeout(timer);
+      };
+    }, [api, onToast, openPanel, transferSearch]);
+
+    const handleInlineTransfer = async (e: React.FormEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!transferTarget) {
+        onToast('Choose a user or group to transfer this task to.', true);
+        return;
+      }
+      if (!transferNote.trim()) {
+        onToast('Add a remark before transferring this task.', true);
+        return;
+      }
+      setBusy(true);
+      try {
+        const [targetType, targetId] = transferTarget.split(':', 2);
+        const target = targetType === 'user'
+          ? transferUsers.find((user) => user.id === targetId) || selectedSearchUser
+          : groups.find((group) => group.id === targetId);
+        await api.request(`/tasks/${task.id}/transfer`, {
+          method: 'POST',
+          body: JSON.stringify({
+            ...(targetType === 'group' ? { targetGroupId: targetId } : { targetUserId: targetId }),
+            note: transferNote,
+          }),
+        });
+        setOpenPanel('none');
+        setTransferNote('');
+        setTransferSearch('');
+        setSelectedSearchUser(null);
+        onToast(`Task transferred to ${target?.name || 'the selected recipient'}`);
+        await onRefresh();
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : 'Unable to transfer task', true);
+      } finally {
+        setBusy(false);
       }
     };
 
@@ -385,38 +490,11 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
           }),
         });
         setNoteBody('');
-        setOpenPanel('none');
+        setNotesVersion((version) => version + 1);
         onToast(`Note saved on "${task.title}"`);
         await onRefresh();
       } catch (err) {
         onToast(err instanceof Error ? err.message : 'Unable to save note', true);
-      } finally {
-        setBusy(false);
-      }
-    };
-
-    const handleSendMessage = async (e: React.FormEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (!messageText.trim()) return;
-      setBusy(true);
-      try {
-        await api.request(`/tasks/${encodeURIComponent(task.id)}/comments`, {
-          method: 'POST',
-          body: JSON.stringify({
-            body: messageText.trim(),
-            recipient_id: isGroupTask
-              ? null
-              : isCreator
-              ? selectedParticipantId || null
-              : task.creator_id,
-          }),
-        });
-        setMessageText('');
-        await loadTaskMessages();
-        await onRefresh();
-      } catch (err) {
-        onToast(err instanceof Error ? err.message : 'Unable to send message', true);
       } finally {
         setBusy(false);
       }
@@ -462,13 +540,13 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
           <div className="min-w-0 flex-1 space-y-1.5">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
               <span className="font-semibold text-slate-700">
-                {task.task_type === 'GROUP' ? 'Group' : 'Individual'}
+                {dashboardSection ? dashboardName : task.creator_name || task.creator_id}
               </span>
-              {task.group_name && (
+              {!dashboardSection && task.group_id && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="font-medium text-slate-700 truncate max-w-[180px]">
-                    {task.group_name}
+                    {groupName}
                   </span>
                 </>
               )}
@@ -477,14 +555,18 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
               {task.is_fixed_assignment && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="font-semibold text-blue-700">Fixed · Auto-Accepted</span>
+                  <span className="font-semibold text-blue-700">Fixed assignment</span>
                 </>
               )}
               <span aria-hidden="true">·</span>
-              <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-slate-500">
-                <Calendar className="w-3 h-3 text-slate-400 shrink-0" />
-                {formatDateTimeLabel(task.completion_deadline)}
-              </span>
+              <TaskDeadline task={task} />
+              <span aria-hidden="true">·</span>
+              <TaskMetricLines
+                task={task}
+                maxPoints={maxPoints}
+                creditedPoints={creditedPoints}
+                rewardFlashUntilMs={rewardFlashUntilMs}
+              />
               {task.visibility === 'PRIVATE' && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -502,12 +584,9 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
               )}
             </div>
 
-            <h3 className="text-[15px] font-display font-bold text-slate-950 leading-snug truncate">
-              {task.title}
-            </h3>
-            {task.description && (
-              <p className="text-[13px] text-slate-600 line-clamp-2 leading-relaxed">
-                {task.description}
+            {(task.description || task.title) && (
+              <p className="mt-1 rounded-lg border-l-4 border-blue-500 bg-blue-50/70 px-3 py-2 text-[13px] font-semibold text-slate-800 line-clamp-2 leading-relaxed">
+                {task.description || task.title}
               </p>
             )}
 
@@ -517,25 +596,11 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
               </div>
             )}
 
-            {isCreator &&
-              task.is_fixed_assignment &&
-              task.transfer_permission_status === 'REQUESTED' && (
-                <div className="pt-0.5 text-xs font-medium text-amber-800">
-                  Transfer permission requested by allotted user — open task to approve or deny
-                </div>
-              )}
-
-            {pendingModifyOrPause && (
+            {pendingModifyRequest && (
               <div
-                className={`pt-0.5 text-xs font-medium ${
-                  isPendingPauseRequest ? 'text-amber-800' : 'text-blue-700'
-                }`}
+                className="pt-0.5 text-xs font-medium text-blue-700"
               >
-                {isPendingPauseRequest
-                  ? isCreator
-                    ? `Pause request: "${pendingModifyOrPause.reason}" — open task to pause, adjust time/points, shift user, or decline`
-                    : `Pause request sent ("${pendingModifyOrPause.reason}") — waiting for creator decision`
-                  : isCreator
+                {isCreator
                   ? 'Modify request pending — open task to review and apply changes or decline'
                   : 'Modify request sent — waiting for creator review'}
               </div>
@@ -546,8 +611,8 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
                 task.last_submission_decision === 'DECLINED') && (
                 <div className="pt-0.5 text-xs font-medium text-amber-800">
                   {task.last_submission_decision === 'REVOKED'
-                    ? 'Submission revoked — returned to you before submission stage'
-                    : 'Submission declined — returned to you before submission stage'}
+                    ? 'Completion request revoked — returned to you'
+                    : 'Completion declined — returned to you'}
                   {task.last_submission_note ? ` ("${task.last_submission_note}")` : ''}
                 </div>
               )}
@@ -584,173 +649,39 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
             )}
           </div>
 
-          {/* Middle Zone: Two Thin Indicator Lines (Live Time D:H:M:S & Points) */}
-          <div className="w-full lg:w-60 xl:w-68 shrink-0 lg:border-l lg:border-slate-100 lg:pl-5">
-            <TaskMetricLines
-              task={task}
-              maxPoints={maxPoints}
-              creditedPoints={creditedPoints}
-              rewardFlashUntilMs={rewardFlashUntilMs}
-              compact
-            />
-          </div>
-
-          {/* Right Zone: All Step / Status Controls, Add Note & Message */}
+          {/* Right Zone: Compact live metrics beside task actions */}
           <div
-            className="w-full lg:w-auto lg:max-w-[340px] shrink-0 lg:border-l lg:border-slate-100 lg:pl-4 flex flex-wrap items-center gap-1.5 lg:justify-end"
+            className="w-full lg:w-auto lg:max-w-[560px] shrink-0 lg:border-l lg:border-slate-100 lg:pl-4 flex flex-wrap items-center gap-1.5 lg:justify-end"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Transfer Accept / Decline */}
-            {isIncomingTransfer && (
+            {!task.pending_transfer_to_id &&
+              (isGroupLifecycle ? isGroupMember : isCurrentHolder) &&
+              !isCreator &&
+              COMPLETABLE_TASK_STATUSES.has(task.status) && (
               <>
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={handleAccept}
-                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Accept Transfer
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleDeclineTransfer}
-                  className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-red-200 text-red-700 text-xs font-semibold hover:bg-red-50 disabled:opacity-50 whitespace-nowrap"
-                >
-                  Decline
-                </button>
-              </>
-            )}
-
-            {/* Open / Assigned Task Accept */}
-            {canAcceptTask && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleAccept}
-                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                Accept
-              </button>
-            )}
-
-            {/* Direct Lifecycle Step Buttons */}
-            {!task.pending_transfer_to_id && isCurrentHolder && task.status === 'ACCEPTED' && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={(e) => handleStatusChange('IN_PROGRESS', e)}
-                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-50 inline-flex items-center gap-1 whitespace-nowrap"
-              >
-                <Play className="w-3.5 h-3.5" />
-                Start
-              </button>
-            )}
-
-            {!task.pending_transfer_to_id && isCurrentHolder && task.status === 'IN_PROGRESS' && (
-              <>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={(e) => handleStatusChange('SUBMITTED', e)}
+                  onClick={(e) => togglePanel(e, 'confirm-complete')}
                   className="min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50 inline-flex items-center gap-1 whitespace-nowrap"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  Submit
-                </button>
-                {isCreator ? (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={(e) => handleStatusChange('PAUSED', e)}
-                    className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 disabled:opacity-50 inline-flex items-center gap-1 whitespace-nowrap"
-                  >
-                    <Pause className="w-3.5 h-3.5" />
-                    Pause
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={busy || Boolean(pendingModifyOrPause)}
-                    onClick={(e) => togglePanel(e, 'pause')}
-                    className={`min-h-[38px] px-2.5 py-1.5 rounded-lg border text-xs font-semibold disabled:opacity-50 inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
-                      openPanel === 'pause'
-                        ? 'border-amber-600 bg-amber-50 text-amber-800'
-                        : 'border-amber-300 bg-white text-amber-800 hover:bg-amber-50'
-                    }`}
-                  >
-                    <Pause className="w-3.5 h-3.5" />
-                    {isPendingPauseRequest ? 'Pause Requested' : 'Request Pause'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={(e) => handleStatusChange('BLOCKED', e)}
-                  className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-red-200 bg-white text-red-700 text-xs font-semibold hover:bg-red-50 disabled:opacity-50 inline-flex items-center gap-1 whitespace-nowrap"
-                >
-                  <AlertOctagon className="w-3.5 h-3.5" />
-                  Block
+                  Task Complete
                 </button>
               </>
-            )}
-
-            {!task.pending_transfer_to_id &&
-              isCurrentHolder &&
-              !isCreator &&
-              ['ACCEPTED', 'BLOCKED', 'REOPENED'].includes(task.status) &&
-              !pendingModifyOrPause && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={(e) => togglePanel(e, 'pause')}
-                  className={`min-h-[38px] px-2.5 py-1.5 rounded-lg border text-xs font-semibold disabled:opacity-50 inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
-                    openPanel === 'pause'
-                      ? 'border-amber-600 bg-amber-50 text-amber-800'
-                      : 'border-amber-300 bg-white text-amber-800 hover:bg-amber-50'
-                  }`}
-                >
-                  <Pause className="w-3.5 h-3.5" />
-                  Request Pause
-                </button>
-              )}
-
-            {!task.pending_transfer_to_id &&
-              isCurrentHolder &&
-              (task.status === 'PAUSED' || task.status === 'BLOCKED') && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={(e) => handleStatusChange('IN_PROGRESS', e)}
-                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-50 inline-flex items-center gap-1 whitespace-nowrap"
-                >
-                  <Play className="w-3.5 h-3.5" />
-                  Resume
-                </button>
-              )}
-
-            {!task.pending_transfer_to_id && isCurrentHolder && task.status === 'REOPENED' && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={(e) => handleStatusChange('SUBMITTED', e)}
-                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50 inline-flex items-center gap-1 whitespace-nowrap"
-              >
-                <Send className="w-3.5 h-3.5" />
-                Resubmit
-              </button>
             )}
 
             {!task.pending_transfer_to_id &&
               task.status === 'SUBMITTED' &&
-              isVerifierOrApprover && (
+              isCreator && !isCurrentHolder && (
                 <>
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={(e) => handleSubmissionReview('ACCEPT', e)}
+                    onClick={(e) => {
+                      if (task.task_type === 'GROUP' && task.current_points > 0) togglePanel(e, 'reward-recipient');
+                      else void handleSubmissionReview('ACCEPT', e);
+                    }}
                     className="min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50 inline-flex items-center gap-1 whitespace-nowrap"
                   >
                     <ShieldCheck className="w-3.5 h-3.5" />
@@ -760,7 +691,7 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
                     type="button"
                     disabled={busy}
                     onClick={(e) => handleSubmissionReview('REVOKE', e)}
-                    title="Revoke submission and return task to user before submission stage"
+                    title="Revoke completion request and return task to holder"
                     className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-amber-800 text-xs font-semibold hover:bg-amber-50 disabled:opacity-50 inline-flex items-center gap-1 whitespace-nowrap"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
@@ -770,7 +701,7 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
                     type="button"
                     disabled={busy}
                     onClick={(e) => handleSubmissionReview('DECLINE', e)}
-                    title="Decline submission and send task back to user before submission stage"
+                    title="Decline completion and return task to holder"
                     className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-red-200 bg-white text-red-700 text-xs font-semibold hover:bg-red-50 disabled:opacity-50 inline-flex items-center gap-1 whitespace-nowrap"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -779,22 +710,62 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
                 </>
               )}
 
-            {/* Quick Status Selector */}
-            {statusOptions.length > 0 && (
-              <select
-                aria-label={`Change status for ${task.title}`}
-                disabled={busy}
-                value={task.status}
-                onClick={(e) => e.stopPropagation()}
-                onChange={(e) => void handleStatusChange(e.target.value)}
-                className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:opacity-50"
+            {canOpenTransferControls && (
+              <button
+                type="button"
+                onClick={toggleTransferPanel}
+                className={`min-h-[38px] px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap ${
+                  openPanel === 'transfer'
+                    ? 'border-blue-600 bg-blue-100 text-blue-800'
+                    : 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
+                }`}
+                title="Transfer this task"
               >
-                {statusOptions.map((st) => (
-                  <option key={st} value={st}>
-                    {STATUS_LABELS[st] || st}
-                  </option>
-                ))}
-              </select>
+                <Users className="w-3.5 h-3.5" />
+                {openPanel === 'transfer' ? 'Close Transfer' : 'Transfer'}
+              </button>
+            )}
+
+            {/* Quick Status Actions */}
+            {canCancelTask && (
+              <button
+                type="button"
+                aria-label={`Change ${task.title} status to Cancelled`}
+                disabled={busy}
+                onClick={(e) => handleStatusChange('CANCELLED', e)}
+                className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-red-200 bg-white text-red-700 hover:bg-red-50 text-xs font-semibold disabled:opacity-50 whitespace-nowrap"
+              >
+                Cancelled
+              </button>
+            )}
+
+            {isCreator && !['COMPLETED', 'CANCELLED', 'ARCHIVED'].includes(task.status) && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (openPanel === 'adjust') {
+                    setOpenPanel('none');
+                    return;
+                  }
+                  const dateTime = getLocalDateTimeInputs(task.completion_deadline);
+                  setRewardInput(String(task.current_points));
+                  setRewardReason('');
+                  setDeadlineDate(dateTime.date);
+                  setDeadlineTime(dateTime.time);
+                  setOpenPanel('adjust');
+                }}
+                aria-expanded={openPanel === 'adjust'}
+                className={`min-h-[38px] px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap ${
+                  openPanel === 'adjust'
+                    ? 'border-blue-600 bg-blue-50 text-blue-700'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                Points / Time
+              </button>
             )}
 
             {/* Creator Actions (Edit / Republish / Delete) */}
@@ -828,7 +799,7 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
               </button>
             )}
 
-            {isCreator && (isPreAcceptance || task.status === 'CANCELLED') && onDeleteTask && (
+            {isCreator && onDeleteTask && (
               <button
                 type="button"
                 disabled={busy}
@@ -847,6 +818,7 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
             <button
               type="button"
               onClick={(e) => togglePanel(e, 'note')}
+              aria-expanded={openPanel === 'note'}
               className={`min-h-[38px] px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                 openPanel === 'note'
                   ? 'border-blue-600 bg-blue-50 text-blue-700'
@@ -855,68 +827,295 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
             >
               <FileText className="w-3.5 h-3.5" />
               <span>
-                Add Note
+                Notes
                 {(task.unread_note_count ?? 0) > 0 ? ` (${task.unread_note_count})` : ''}
               </span>
             </button>
 
-            {/* Message Button */}
-            <button
-              type="button"
-              onClick={(e) => togglePanel(e, 'message')}
-              className={`min-h-[38px] px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                openPanel === 'message'
-                  ? 'border-blue-600 bg-blue-50 text-blue-700'
-                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <MessageSquare className="w-3.5 h-3.5" />
-              <span>Message</span>
-            </button>
+            {task.task_type === 'INDIVIDUAL' && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenTaskChat(task);
+                }}
+                className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>Message</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Inline Expandable Panel: Pause Request with Reason Note */}
-        {openPanel === 'pause' && (
-          <form
-            onSubmit={handleSendPauseRequest}
+        {openPanel === 'confirm-complete' && (
+          <div className="px-4 py-3 border-t border-slate-200 bg-slate-50" onClick={(e) => e.stopPropagation()}>
+            <p className="text-sm font-semibold">Are you sure you have completed this task?</p>
+            <p className="text-xs text-slate-600 mt-1">The task creator will review your request.</p>
+            <div className="flex gap-2 mt-3">
+              <button type="button" disabled={busy} onClick={(e) => { setOpenPanel('none'); void handleStatusChange('SUBMITTED', e); }} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white">Confirm</button>
+              <button type="button" onClick={() => setOpenPanel('none')} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold">Cancel</button>
+            </div>
+          </div>
+        )}
+        {openPanel === 'reward-recipient' && (
+          <div className="px-4 py-3 border-t border-slate-200 bg-slate-50" onClick={(e) => e.stopPropagation()}>
+            <p className="text-sm font-semibold">Choose members and enter points for each</p>
+            <p className="mt-1 text-xs text-slate-600">Leave a field empty to exclude that member.</p>
+            {rewardMembers.map((member) => (
+              <label key={member.id} className="mt-2 flex items-center justify-between gap-3 text-sm">
+                <span>{member.name}</span>
+                <input type="number" min="1" max="1000000" step="1" aria-label={`Points for ${member.name}`}
+                  value={rewardAmounts[member.id] || ''}
+                  onChange={(e) => setRewardAmounts((current) => ({ ...current, [member.id]: e.target.value }))}
+                  className="w-28 rounded-lg border border-slate-300 p-2" />
+              </label>
+            ))}
+            {!loadingRewardMembers && rewardMembers.length === 0 && <p className="mt-1 text-xs text-red-700">No eligible group member is available.</p>}
+            <div className="flex gap-2 mt-3">
+              <button type="button" disabled={busy || !Object.values(rewardAmounts).some((value) => value.trim())} onClick={(e) => void handleSubmissionReview('ACCEPT', e)} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Approve completion</button>
+              <button type="button" onClick={() => setOpenPanel('none')} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold">Cancel</button>
+            </div>
+          </div>
+        )}
+
+        {openPanel === 'transfer' && (
+          <div
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => e.stopPropagation()}
-            className="px-4 py-3 border-t border-amber-200 bg-amber-50/50 space-y-2"
+            className="px-4 py-3 border-t border-blue-200 bg-blue-50/50 space-y-2"
           >
-            <div className="text-xs font-semibold text-amber-900">
-              Request Pause from Creator — Enter reason note (creator can pause, edit time/points, shift user, or decline)
-            </div>
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <form onSubmit={handleInlineTransfer} className="flex flex-col gap-2">
+              <label className="text-xs font-semibold text-slate-700" htmlFor={`transfer-search-${task.id}`}>
+                Find any user by name or user ID
+              </label>
+              <input
+                id={`transfer-search-${task.id}`}
+                value={transferSearch}
+                onChange={(e) => setTransferSearch(e.target.value)}
+                placeholder="Search users (at least 2 characters)"
+                className="min-h-[38px] px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm"
+              />
+              {searchingTransferUsers && <p className="text-xs text-slate-600">Searching users...</p>}
+              {!searchingTransferUsers && transferSearch.trim().length >= 2 && transferSearchResults.length === 0 && (
+                <p className="text-xs text-slate-600">No matching users found.</p>
+              )}
+              {transferSearchResults.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {transferSearchResults.map((user) => (
+                    <button
+                      key={user.id}
+                      type="button"
+                      aria-pressed={transferTarget === `user:${user.id}`}
+                      onClick={() => {
+                        setSelectedSearchUser(user);
+                        setTransferTarget(`user:${user.id}`);
+                      }}
+                      className={`min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-medium ${
+                        transferTarget === `user:${user.id}`
+                          ? 'border-blue-600 bg-blue-100 text-blue-900'
+                          : 'border-slate-300 bg-white text-slate-700 hover:border-blue-400'
+                      }`}
+                    >
+                      {user.name} (@{user.user_code})
+                    </button>
+                  ))}
+                </div>
+              )}
+              {selectedSearchUser && transferTarget === `user:${selectedSearchUser.id}` && (
+                <p className="text-xs text-blue-800">
+                  Selected: {selectedSearchUser.name} (@{selectedSearchUser.user_code})
+                </p>
+              )}
+              {loadingTransferUsers ? (
+                  <p className="text-xs text-slate-600 py-2">Loading accepted users…</p>
+                ) : transferUsers.length === 0 && groups.length === 0 && !transferTarget ? (
+                  <p className="text-xs text-slate-600 py-2">
+                    Search for a user to transfer this task to.
+                  </p>
+                ) : (
+                  <>
+                    {transferUsers.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="text-xs font-semibold text-slate-700">Accepted users</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {transferUsers.map((user) => {
+                            const value = `user:${user.id}`;
+                            const selected = transferTarget === value;
+                            return (
+                              <button
+                                key={user.id}
+                                type="button"
+                                aria-pressed={selected}
+                                onClick={() => setTransferTarget(value)}
+                                className={`min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-medium ${
+                                  selected
+                                    ? 'border-blue-600 bg-blue-100 text-blue-900'
+                                    : 'border-slate-300 bg-white text-slate-700 hover:border-blue-400'
+                                }`}
+                              >
+                                {user.name} (@{user.user_code})
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                    {groups.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="text-xs font-semibold text-slate-700">Groups</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {groups.map((group) => {
+                            const value = `group:${group.id}`;
+                            const selected = transferTarget === value;
+                            return (
+                              <button
+                                key={group.id}
+                                type="button"
+                                aria-pressed={selected}
+                                onClick={() => setTransferTarget(value)}
+                                className={`min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-medium ${
+                                  selected
+                                    ? 'border-blue-600 bg-blue-100 text-blue-900'
+                                    : 'border-slate-300 bg-white text-slate-700 hover:border-blue-400'
+                                }`}
+                              >
+                                {group.name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                    <textarea
+                      required
+                      minLength={1}
+                      maxLength={1000}
+                      value={transferNote}
+                      onChange={(e) => setTransferNote(e.target.value)}
+                      placeholder="Required: add a remark for the recipient"
+                      aria-label="Required transfer remark"
+                      className="min-h-[72px] min-w-0 flex-1 px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm"
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy || !transferTarget || !transferNote.trim()}
+                      className="min-h-[40px] px-4 rounded-lg bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 disabled:opacity-50 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      Send Transfer
+                    </button>
+                  </>
+                )}
+            </form>
+          </div>
+        )}
+
+        {openPanel === 'adjust' && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
+            className="space-y-3 border-t border-slate-200 bg-slate-50/70 px-4 py-3"
+          >
+            <form onSubmit={handleUpdateReward} className="flex flex-col gap-2 sm:flex-row">
+              <label className="sr-only" htmlFor={`task-points-${task.id}`}>
+                Reward points
+              </label>
+              <input
+                id={`task-points-${task.id}`}
+                type="number"
+                min={10}
+                step={1}
+                required
+                value={rewardInput}
+                onChange={(e) => setRewardInput(e.target.value)}
+                className="min-h-[40px] min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 text-sm"
+              />
               <input
                 type="text"
-                required
-                value={pauseReason}
-                onChange={(e) => setPauseReason(e.target.value)}
-                placeholder="Write reason note for pausing this task..."
-                className="flex-1 min-w-0 min-h-[40px] px-3 rounded-lg border border-amber-300 bg-white text-sm"
+                maxLength={500}
+                value={rewardReason}
+                onChange={(e) => setRewardReason(e.target.value)}
+                aria-label="Reason for reward adjustment"
+                placeholder="Reason (optional)"
+                className="min-h-[40px] min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 text-sm"
               />
               <button
                 type="submit"
-                disabled={busy || !pauseReason.trim()}
-                className="min-h-[40px] px-4 rounded-lg bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 disabled:opacity-50 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+                disabled={busy || Number(rewardInput) < 10 || Number(rewardInput) === task.current_points}
+                className="min-h-[40px] rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
               >
-                <Pause className="w-3.5 h-3.5" />
-                Send Pause Request
+                Update points
               </button>
-            </div>
-          </form>
+            </form>
+            <form onSubmit={handleUpdateDeadline} className="flex flex-col gap-2 sm:flex-row">
+              <label className="sr-only" htmlFor={`task-deadline-date-${task.id}`}>
+                Completion date
+              </label>
+              <input
+                id={`task-deadline-date-${task.id}`}
+                type="date"
+                required
+                min={getLocalDateTimeInputs(new Date().toISOString()).date}
+                value={deadlineDate}
+                onChange={(e) => setDeadlineDate(e.target.value)}
+                className="min-h-[40px] min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 text-sm"
+              />
+              <label className="sr-only" htmlFor={`task-deadline-time-${task.id}`}>
+                Completion time
+              </label>
+              <input
+                id={`task-deadline-time-${task.id}`}
+                type="time"
+                required
+                value={deadlineTime}
+                onChange={(e) => setDeadlineTime(e.target.value)}
+                className="min-h-[40px] min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 text-sm"
+              />
+              <button
+                type="submit"
+                disabled={busy || !deadlineDate || !deadlineTime}
+                className="min-h-[40px] rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                Update deadline
+              </button>
+            </form>
+          </div>
         )}
 
-        {/* Inline Expandable Panel: Simple Note Box + Save Only */}
         {openPanel === 'note' && (
-          <form
-            onSubmit={handleSaveNote}
+          <div
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => e.stopPropagation()}
-            className="px-4 py-3 border-t border-slate-200 bg-slate-50/70"
+            className="px-4 py-3 border-t border-slate-200 bg-slate-50/70 space-y-3"
           >
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <h3 className="text-xs font-semibold text-slate-900">Task notes</h3>
+            {notesError && (
+              <div role="alert" className="flex items-center gap-2 text-xs text-red-700">
+                <span>{notesError}</span>
+                <button type="button" onClick={() => setNotesVersion((version) => version + 1)} className="font-semibold underline">
+                  Retry
+                </button>
+              </div>
+            )}
+            {loadingNotes ? (
+              <p className="text-xs text-slate-600">Loading notes...</p>
+            ) : notes.length === 0 && !notesError ? (
+              <p className="text-xs text-slate-600">No notes yet.</p>
+            ) : (
+              <div className="max-h-52 space-y-2 overflow-y-auto">
+                {notes.map((note) => (
+                  <div key={note.id} className="rounded-lg border border-slate-200 bg-white p-2.5">
+                    <div className="flex flex-wrap justify-between gap-2 text-xs text-slate-600">
+                      <strong className="text-slate-900">{note.author_name || 'User'}</strong>
+                      <time dateTime={note.created_at}>{new Date(note.created_at).toLocaleString()}</time>
+                    </div>
+                    <p className="mt-1 whitespace-pre-wrap break-words text-sm text-slate-800">{note.body}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+            <form onSubmit={handleSaveNote} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
               <input
                 type="text"
                 required
@@ -932,150 +1131,6 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
               >
                 <Send className="w-3.5 h-3.5" />
                 Save
-              </button>
-            </div>
-          </form>
-        )}
-
-        {/* Inline Expandable Panel: Group Task Chat (GROUP) or Direct Creator Chat (INDIVIDUAL) */}
-        {openPanel === 'message' && (
-          <div
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => e.stopPropagation()}
-            className="px-4 py-3 border-t border-slate-200 bg-slate-50/70 space-y-2.5"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-              {isGroupTask ? (
-                <span className="inline-flex items-center gap-1.5">
-                  <Users className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                  Group chat:{' '}
-                  <strong className="text-slate-900">{taskGroupName}</strong>
-                  {chatParticipants.length > 0 && (
-                    <span className="text-[11px] font-mono text-slate-500">
-                      ({chatParticipants.length + 1} members)
-                    </span>
-                  )}
-                </span>
-              ) : !isCreator ? (
-                <span>
-                  Direct task chat with Creator:{' '}
-                  <strong className="text-slate-900">{task.creator_name || 'Creator'}</strong>{' '}
-                  <span className="font-mono text-blue-700">
-                    @{task.creator_user_code || task.creator_id}
-                  </span>
-                </span>
-              ) : chatParticipants.length > 1 ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <span>Direct task chat with:</span>
-                  <select
-                    value={selectedParticipantId}
-                    onChange={(e) => setSelectedParticipantId(e.target.value)}
-                    aria-label="Select task chat participant"
-                    className="min-h-[32px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800"
-                  >
-                    {chatParticipants.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} (@{p.user_code})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ) : chatParticipants.length === 1 ? (
-                <span>
-                  Direct task chat with:{' '}
-                  <strong className="text-slate-900">{chatParticipants[0].name}</strong>{' '}
-                  <span className="font-mono text-blue-700">@{chatParticipants[0].user_code}</span>
-                </span>
-              ) : (
-                <span>Individual task chat — messages go directly between holder and creator</span>
-              )}
-              <span className="text-[11px] text-slate-500">
-                {isGroupTask ? 'Group chat' : 'Direct to creator'}
-              </span>
-            </div>
-
-            <div className="max-h-44 overflow-y-auto space-y-1.5">
-              {loadingMessages ? (
-                <p className="text-xs text-slate-500">
-                  {isGroupTask ? 'Loading group chat...' : 'Loading task chat...'}
-                </p>
-              ) : visibleTaskMessages.length === 0 ? (
-                <p className="text-xs text-slate-500">
-                  {isGroupTask
-                    ? `No messages in ${taskGroupName} group chat yet. Send a message to the group below.`
-                    : isCreator
-                    ? 'No messages on this task yet. Send a direct message related to this task below.'
-                    : `No messages yet. Send a direct message to ${task.creator_name || 'the creator'} about this task.`}
-                </p>
-              ) : (
-                visibleTaskMessages.map((m) => {
-                  const isMine = m.author_id === activeUser.id;
-                  const isAuthorCreator = m.author_id === task.creator_id;
-                  return (
-                    <div
-                      key={m.id}
-                      className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
-                    >
-                      <div
-                        className={`max-w-[85%] px-3 py-2 rounded-lg border text-xs ${
-                          isMine
-                            ? 'bg-blue-600 text-white border-blue-600'
-                            : 'bg-white text-slate-800 border-slate-200'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-3 text-[11px] mb-0.5">
-                          <span className={isMine ? 'font-semibold text-blue-100' : 'font-semibold text-slate-900'}>
-                            {isMine ? 'You' : m.author_name}
-                            {!isMine && isGroupTask && m.author_user_code && (
-                              <span className="font-mono font-normal text-blue-700 ml-1">
-                                @{m.author_user_code}
-                              </span>
-                            )}
-                            {!isMine && isGroupTask && isAuthorCreator && (
-                              <span className="font-normal text-slate-500 ml-1">(Creator)</span>
-                            )}
-                          </span>
-                          <span className={`font-mono tabular-nums ${isMine ? 'text-blue-100' : 'text-slate-400'}`}>
-                            {new Date(m.created_at).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                              hour12: false,
-                            })}
-                          </span>
-                        </div>
-                        <p className="break-words leading-relaxed">{m.body}</p>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            <form
-              onSubmit={handleSendMessage}
-              className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
-            >
-              <input
-                type="text"
-                required
-                value={messageText}
-                onChange={(e) => setMessageText(e.target.value)}
-                placeholder={
-                  isGroupTask
-                    ? `Message ${taskGroupName} group chat about this task...`
-                    : isCreator
-                    ? 'Send a direct task message...'
-                    : `Direct message to ${task.creator_name || 'creator'} about this task...`
-                }
-                className="flex-1 min-w-0 min-h-[40px] px-3 rounded-lg border border-slate-300 bg-white text-sm"
-              />
-              <button
-                type="submit"
-                disabled={busy || !messageText.trim()}
-                className="min-h-[40px] px-4 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-50 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-              >
-                <Send className="w-3.5 h-3.5" />
-                Send
               </button>
             </form>
           </div>

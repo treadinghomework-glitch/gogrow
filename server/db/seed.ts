@@ -33,6 +33,7 @@ export const BUILTIN_EVENT_DEFINITIONS: EventSeedDef[] = [
   { event_type: BUILTIN_EVENTS.TASK_ARCHIVED, category: 'ASSIGNED_TASKS', title_template: 'Task archived: {{taskTitle}}', body_template: '"{{taskTitle}}" has been archived.', default_priority: 'P4_INFORMATION' },
   { event_type: BUILTIN_EVENTS.TASK_TRANSFERRED, category: 'GROUP_TASKS', title_template: 'Task transfer request: {{taskTitle}}', body_template: '{{actorName}} transferred "{{taskTitle}}" to {{targetUserName}} (awaiting acceptance).', default_priority: 'P2_HIGH' },
   { event_type: BUILTIN_EVENTS.TASK_TRANSFER_ACCEPTED, category: 'GROUP_TASKS', title_template: 'Task transfer accepted: {{taskTitle}}', body_template: '{{actorName}} accepted transferred task "{{taskTitle}}".', default_priority: 'P2_HIGH' },
+  { event_type: BUILTIN_EVENTS.TASK_TRANSFER_NOTICE, category: 'ASSIGNED_TASKS', title_template: 'Task transfer {{transferStatus}}: {{taskTitle}}', body_template: '{{actorName}} {{transferStatus}} the transfer of "{{taskTitle}}"{{targetUserName}}.', default_priority: 'P2_HIGH' },
 
   // Workflow Events
   { event_type: BUILTIN_EVENTS.STEP_CREATED, category: 'ASSIGNED_TASKS', title_template: 'New step added: {{stepTitle}}', body_template: 'Step "{{stepTitle}}" added to "{{taskTitle}}".', default_priority: 'P3_NORMAL' },
@@ -82,7 +83,7 @@ export const BUILTIN_EVENT_DEFINITIONS: EventSeedDef[] = [
 
   // Group Events
   { event_type: BUILTIN_EVENTS.GROUP_CREATED, category: 'GROUP_TASKS', title_template: 'Group created: {{groupName}}', body_template: '{{actorName}} created group "{{groupName}}".', default_priority: 'P4_INFORMATION' },
-  { event_type: BUILTIN_EVENTS.GROUP_MEMBER_ADDED, category: 'GROUP_TASKS', title_template: 'Added to group: {{groupName}}', body_template: 'You were added to "{{groupName}}".', default_priority: 'P3_NORMAL' },
+  { event_type: BUILTIN_EVENTS.GROUP_MEMBER_ADDED, category: 'GROUP_TASKS', title_template: 'Added to group: {{groupName}}', body_template: '{{actorName}} added you to "{{groupName}}".', default_priority: 'P3_NORMAL' },
   { event_type: BUILTIN_EVENTS.GROUP_MEMBER_REMOVED, category: 'GROUP_TASKS', title_template: 'Removed from group: {{groupName}}', body_template: 'Membership changed for "{{groupName}}".', default_priority: 'P3_NORMAL' },
   { event_type: BUILTIN_EVENTS.GROUP_TASK_ASSIGNED, category: 'GROUP_TASKS', title_template: 'New group task: {{taskTitle}}', body_template: '"{{taskTitle}}" ({{points}} pts) assigned to group {{groupName}}.', default_priority: 'P2_HIGH' },
   { event_type: BUILTIN_EVENTS.GROUP_TASK_ACCEPTED, category: 'GROUP_TASKS', title_template: 'Group task accepted: {{taskTitle}}', body_template: '{{actorName}} accepted group task "{{taskTitle}}".', default_priority: 'P3_NORMAL' },
@@ -91,6 +92,7 @@ export const BUILTIN_EVENT_DEFINITIONS: EventSeedDef[] = [
   { event_type: BUILTIN_EVENTS.GROUP_ROLE_CHANGED, category: 'GROUP_TASKS', title_template: 'Group admin updated: {{groupName}}', body_template: 'Group admin rights for "{{groupName}}" were updated.', default_priority: 'P2_HIGH' },
   { event_type: 'USER_ADD_REQUESTED', category: 'GROUP_TASKS', title_template: 'Add User Request from {{actorName}}', body_template: '{{actorName}} sent you an Add User request to connect for group creation.', default_priority: 'P2_HIGH' },
   { event_type: 'USER_ADD_ACCEPTED', category: 'GROUP_TASKS', title_template: 'Add User Request accepted by {{actorName}}', body_template: '{{actorName}} accepted your Add User request. You can now add each other to groups.', default_priority: 'P3_NORMAL' },
+  { event_type: 'USER_ADD_REJECTED', category: 'GROUP_TASKS', title_template: 'Add User Request declined by {{actorName}}', body_template: '{{actorName}} declined your Add User request.', default_priority: 'P3_NORMAL' },
 
   // AI & Automation Events
   { event_type: BUILTIN_EVENTS.AI_TASK_RECOMMENDED, category: 'AI_RECOMMENDATIONS', title_template: 'AI Recommendation: {{taskTitle}}', body_template: 'High-fit task "{{taskTitle}}" ({{points}} pts) recommended for you.', default_priority: 'P3_NORMAL' },
@@ -163,6 +165,13 @@ export function seedInitialData(db: Database.Database): void {
   const nowMs = Date.now();
   const iso = (offsetMin: number) => new Date(nowMs + offsetMin * 60_000).toISOString();
   const now = iso(0);
+
+  if (process.env.NODE_ENV === 'production') {
+    db.prepare(
+      'INSERT INTO organizations (id, name, decay_threshold_pct, created_at) VALUES (?, ?, ?, ?)'
+    ).run('org_alpha', 'GoForGrow', 10, now);
+    return;
+  }
 
   const tx = db.transaction(() => {
     // Organizations
@@ -306,6 +315,7 @@ export function seedInitialData(db: Database.Database): void {
       650, 650, 0, 650, 650,
       iso(-120), iso(120), JSON.stringify(['1h', '15m']), 1, 1, 0, iso(-180), now
     );
+    db.prepare(`UPDATE tasks SET submitted_at = updated_at WHERE id = 'task_sub_1'`).run();
 
     // 5. Returned expired Individual task
     insertTask.run(

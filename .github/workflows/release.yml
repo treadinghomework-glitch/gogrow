@@ -1,0 +1,45 @@
+name: GoForGrow Stable Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: production-release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+          cache: npm
+      - name: Require complete, approved versioned release bundle
+        shell: bash
+        run: |
+          node -e "const r=require('./GOFORGROW_RELEASE/version.json'); if (!r.releaseApproved || !r.releaseDate || process.env.GITHUB_REF_NAME !== 'v' + r.sourceVersion || !r.artifacts.windowsSetupExe || !r.artifacts.windowsUpdaterExe || !r.artifacts.androidApk) process.exit(1)"
+          test -f GOFORGROW_RELEASE/Windows/GoForGrow-Setup.exe
+          test -f GOFORGROW_RELEASE/Windows/GoForGrow-Updater.exe
+          test -f GOFORGROW_RELEASE/Android/GoForGrow.apk
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - name: Assemble web build and checksums
+        shell: bash
+        run: |
+          rm -rf GOFORGROW_RELEASE/Web/dist
+          cp -R dist GOFORGROW_RELEASE/Web/dist
+          find GOFORGROW_RELEASE -type f ! -name checksums.sha256 -print0 | sort -z | xargs -0 sha256sum > GOFORGROW_RELEASE/checksums.sha256
+      - name: Package release bundle
+        run: zip -r GoForGrow-${{ github.ref_name }}.zip GOFORGROW_RELEASE
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: GoForGrow ${{ github.ref_name }}
+          files: GoForGrow-${{ github.ref_name }}.zip
+          generate_release_notes: true

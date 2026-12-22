@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
   Bell,
   History,
   Home,
+  Leaf,
   MessageSquare,
   PenSquare,
   Plus,
@@ -22,19 +23,36 @@ import {
   UserConnectionDTO,
   UserProfile,
 } from './shared/types';
-import { ApiClient, usePulseGridSocket } from './utils/apiClient';
+import { ApiClient } from './utils/apiClient';
+import { usePulseGridSocket } from './utils/usePulseGridSocket';
 import { playAlertChime, triggerHapticAlert } from './utils/soundAndHaptics';
+import { updateTaskAlerts } from './utils/taskAlerts';
+import { mergeRefreshScopes, WorkspaceRefreshCoordinator, type RefreshScope } from './utils/workspaceRefresh';
 import { MarketplaceAndTasksView } from './components/MarketplaceAndTasksView';
-import { CreatorView } from './components/CreatorView';
-import { ChatView } from './components/ChatView';
-import { NotificationCenterView } from './components/NotificationCenterView';
-import { TaskHistoryView } from './components/TaskHistoryView';
-import { ProfileView } from './components/ProfileView';
 import { ProfileSetupScreen } from './components/ProfileSetupScreen';
-import { TaskDetailSheet } from './components/TaskDetailSheet';
-import { AppUpdateBanner, OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { AppUpdateBanner, OfflineIndicator } from './components/AppStatus';
 
 type AppTab = 'dashboard' | 'creator' | 'history' | 'profile';
+
+const CreatorView = lazy(() =>
+  import('./components/CreatorView').then((module) => ({ default: module.CreatorView }))
+);
+const ChatView = lazy(() =>
+  import('./components/ChatView').then((module) => ({ default: module.ChatView }))
+);
+const NotificationCenterView = lazy(() =>
+  import('./components/NotificationCenterView').then((module) => ({ default: module.NotificationCenterView }))
+);
+const TaskHistoryView = lazy(() =>
+  import('./components/TaskHistoryView').then((module) => ({ default: module.TaskHistoryView }))
+);
+const ProfileView = lazy(() =>
+  import('./components/ProfileView').then((module) => ({ default: module.ProfileView }))
+);
+const TaskDetailSheet = lazy(() =>
+  import('./components/TaskDetailSheet').then((module) => ({ default: module.TaskDetailSheet }))
+);
 
 interface WorkspaceSyncPayload {
   activeUser: UserProfile;
@@ -51,8 +69,16 @@ interface WorkspaceSyncPayload {
   messages: MessageDTO[];
 }
 
+interface AlertsSyncPayload {
+  counters: UnreadCountersDTO | null;
+  notifications: NotificationItemDTO[];
+  groups: GroupDTO[];
+  taskAlerts: Array<{ task_id: string; unread_cnt: number; crit_cnt: number }>;
+}
+
 export default function App() {
   const [profileGate, setProfileGate] = useState<'checking' | 'setup_required' | 'ready'>('checking');
+  const [profileExists, setProfileExists] = useState(false);
   const [activeUserId, setActiveUserId] = useState<string>('');
   const [tab, setTab] = useState<AppTab>('dashboard');
 
@@ -70,22 +96,21 @@ export default function App() {
   const [messages, setMessages] = useState<MessageDTO[]>([]);
 
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const [taskSheetMode, setTaskSheetMode] = useState<'view' | 'edit' | 'republish'>('view');
   const [chatOpen, setChatOpen] = useState(false);
+  const [chatTarget, setChatTarget] = useState<{ userId: string; sequence: number } | null>(null);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [recentlyRewardedTaskIds, setRecentlyRewardedTaskIds] = useState<Record<string, number>>({});
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const api = useMemo(() => new ApiClient(activeUserId), [activeUserId]);
+  const api = useMemo(() => new ApiClient(), []);
   const prefsRef = useRef<NotificationPreferencesDTO | null>(null);
   prefsRef.current = preferences;
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wsDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshSeqRef = useRef(0);
-  const inFlightRefreshRef = useRef<Promise<void> | null>(null);
-  const queuedRefreshRef = useRef(false);
+  const refreshCoordinator = useMemo(() => new WorkspaceRefreshCoordinator(), []);
 
   const showToast = useCallback((msg: string, isError = false) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -95,6 +120,25 @@ export default function App() {
     }, 3600);
   }, []);
 
+  const openTaskChat = useCallback((task: TaskDTO) => {
+    if (!activeUser) return;
+    const targetId = task.creator_id === activeUser.id ? task.assignee_id : task.creator_id;
+    if (!targetId || targetId === activeUser.id) {
+      showToast('This task has no other holder to message.', true);
+      return;
+    }
+    const connection = connections.find((item) =>
+      item.status === 'ACCEPTED' && item.other_user.id === targetId
+    );
+    if (!connection) {
+      showToast('Add this user to your Chat Box before sending a direct message.', true);
+      return;
+    }
+    setChatTarget((previous) => ({ userId: targetId, sequence: (previous?.sequence || 0) + 1 }));
+    setAlertsOpen(false);
+    setChatOpen(true);
+  }, [activeUser, connections, showToast]);
+
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -102,10 +146,10 @@ export default function App() {
     };
   }, []);
 
-  // Step 1: Check whether this app already has its single bound profile
+  // Restore this browser's session without sharing identity with other devices.
   useEffect(() => {
     let cancelled = false;
-    const checkBoundProfile = async () => {
+    const checkProfiles = async () => {
       try {
         const res = await fetch('/api/app-profile');
         const data = (await res.json()) as {
@@ -113,32 +157,49 @@ export default function App() {
           profile?: UserProfile | null;
         };
         if (cancelled) return;
-        if (data.initialized && data.profile) {
+        setProfileExists(Boolean(data.initialized));
+        if (data.profile) {
           setActiveUser(data.profile);
           setActiveUserId(data.profile.id);
           setProfileGate('ready');
+          setLoading(true);
         } else {
           setProfileGate('setup_required');
           setLoading(false);
         }
       } catch {
         if (!cancelled) {
+          setProfileExists(false);
           setProfileGate('setup_required');
           setLoading(false);
         }
       }
     };
-    void checkBoundProfile();
+    void checkProfiles();
     return () => {
       cancelled = true;
     };
   }, []);
 
-  const executeWorkspaceSync = useCallback(async () => {
+  const executeWorkspaceSync = useCallback(async (scope: RefreshScope = 'full') => {
     if (!activeUserId) return;
     const seq = ++refreshSeqRef.current;
     try {
-      const wsData = await api.request<WorkspaceSyncPayload>('/workspace');
+      if (scope === 'preferences') {
+        const data = await api.request<{ preferences: NotificationPreferencesDTO }>('/preferences');
+        if (seq === refreshSeqRef.current) setPreferences(data.preferences);
+        return;
+      }
+      if (scope === 'alerts') {
+        const data = await api.request<AlertsSyncPayload>('/workspace/alerts');
+        if (seq !== refreshSeqRef.current) return;
+        if (data.counters) setCounters(data.counters);
+        setNotifications(data.notifications);
+        setGroups(data.groups);
+        setTasks((current) => updateTaskAlerts(current, data.taskAlerts));
+        return;
+      }
+      const wsData = await api.request<WorkspaceSyncPayload>('/workspace?includeActivity=0');
       if (seq !== refreshSeqRef.current) return;
 
       setActiveUser(wsData.activeUser);
@@ -165,43 +226,29 @@ export default function App() {
   }, [api, activeUserId, showToast]);
 
   // Coalesce concurrent refreshes so burst mutations/WS events never flood the server
-  const refreshAll = useCallback(async () => {
-    if (!activeUserId) return;
-    if (inFlightRefreshRef.current) {
-      queuedRefreshRef.current = true;
-      await inFlightRefreshRef.current;
-      return;
-    }
-    const run = async () => {
-      try {
-        await executeWorkspaceSync();
-      } finally {
-        inFlightRefreshRef.current = null;
-        if (queuedRefreshRef.current) {
-          queuedRefreshRef.current = false;
-          void refreshAll();
-        }
-      }
-    };
-    const promise = run();
-    inFlightRefreshRef.current = promise;
-    await promise;
-  }, [activeUserId, executeWorkspaceSync]);
+  const refreshAll = useCallback((scope: RefreshScope = 'full') => {
+    if (!activeUserId) return Promise.resolve();
+    return refreshCoordinator.refresh(scope, executeWorkspaceSync);
+  }, [activeUserId, executeWorkspaceSync, refreshCoordinator]);
 
-  const scheduleWsRefresh = useCallback(() => {
+  const pendingWsScopesRef = useRef<Set<RefreshScope>>(new Set());
+  const scheduleWsRefresh = useCallback((scope: RefreshScope = 'full') => {
+    pendingWsScopesRef.current.add(scope);
     if (wsDebounceRef.current) clearTimeout(wsDebounceRef.current);
     wsDebounceRef.current = setTimeout(() => {
       wsDebounceRef.current = null;
-      void refreshAll();
+      const pending = pendingWsScopesRef.current;
+      const next = mergeRefreshScopes(pending);
+      pending.clear();
+      void refreshAll(next);
     }, 120);
   }, [refreshAll]);
 
   useEffect(() => {
     if (profileGate !== 'ready' || !activeUserId) return;
-    queuedRefreshRef.current = false;
-    inFlightRefreshRef.current = null;
-    void executeWorkspaceSync();
-  }, [profileGate, activeUserId, executeWorkspaceSync]);
+    refreshCoordinator.reset();
+    void refreshAll();
+  }, [profileGate, activeUserId, refreshAll, refreshCoordinator]);
 
   const appendMessageIdempotent = useCallback((msg: MessageDTO) => {
     setMessages((prev) => {
@@ -221,6 +268,9 @@ export default function App() {
         window.dispatchEvent(new CustomEvent('pulsegrid:task_message', { detail: payload }));
         scheduleWsRefresh();
       } else if (eventName === 'notification:new') {
+        if (['NOTE_CREATED', 'NOTE_UPDATED', 'NOTE_ASSIGNED', 'NOTE_MENTIONED'].includes(String(payload.eventType))) {
+          window.dispatchEvent(new CustomEvent('pulsegrid:task_note', { detail: { taskId: payload.taskId } }));
+        }
         const prio = (payload.priority as PriorityLevel) || 'P3_NORMAL';
         const p = prefsRef.current;
         if (p) {
@@ -234,7 +284,14 @@ export default function App() {
           setRecentlyRewardedTaskIds((prev) => ({ ...prev, [tid]: Date.now() + 3500 }));
         }
         scheduleWsRefresh();
-      } else if (eventName === 'counters:sync' || eventName === 'preferences:updated') {
+      } else if (eventName === 'preferences:updated') {
+        scheduleWsRefresh('preferences');
+      } else if (
+        eventName === 'counters:sync' &&
+        ['READ', 'READ_ALL', 'ACKNOWLEDGE', 'ARCHIVE'].includes(String(payload.action))
+      ) {
+        scheduleWsRefresh('alerts');
+      } else if (eventName === 'counters:sync' || eventName === 'workspace:sync' || eventName === 'ws:connected') {
         scheduleWsRefresh();
       }
     },
@@ -243,19 +300,12 @@ export default function App() {
 
   usePulseGridSocket(activeUserId, false, handleWsEvent);
 
-  const openTaskSheet = useCallback((taskId: string, mode: 'view' | 'edit' | 'republish' = 'view') => {
-    setTaskSheetMode(mode);
-    setSelectedTaskId(taskId);
-  }, []);
+  const openTaskSheet = useCallback((taskId: string) => setSelectedTaskId(taskId), []);
 
-  const handleSelectTask = useCallback((t: TaskDTO) => openTaskSheet(t.id, 'view'), [openTaskSheet]);
-  const handleRepublishTask = useCallback((t: TaskDTO) => openTaskSheet(t.id, 'republish'), [openTaskSheet]);
+  const handleSelectTask = useCallback((t: TaskDTO) => openTaskSheet(t.id), [openTaskSheet]);
   const handleOpenCreator = useCallback(() => setTab('creator'), []);
   const handleOpenProfile = useCallback(() => setTab('profile'), []);
-  const handleCloseTaskSheet = useCallback(() => {
-    setSelectedTaskId(null);
-    setTaskSheetMode('view');
-  }, []);
+  const handleCloseTaskSheet = useCallback(() => setSelectedTaskId(null), []);
   const handleProfileCreated = useCallback(
     (profile: UserProfile) => {
       setActiveUser(profile);
@@ -266,6 +316,41 @@ export default function App() {
     },
     [showToast]
   );
+  const handleProfileAccessEnded = useCallback((hasProfiles: boolean) => {
+    refreshSeqRef.current += 1;
+    refreshCoordinator.reset();
+    pendingWsScopesRef.current.clear();
+    if (wsDebounceRef.current) clearTimeout(wsDebounceRef.current);
+    wsDebounceRef.current = null;
+    setActiveUserId('');
+    setActiveUser(null);
+    setAllUsers([]);
+    setCounters(null);
+    setTasks([]);
+    setGroups([]);
+    setNotifications([]);
+    setPreferences(null);
+    setWalletBalance(0);
+    setLedger([]);
+    setCashRewardRequests([]);
+    setConnections([]);
+    setMessages([]);
+    setSelectedTaskId(null);
+    setChatOpen(false);
+    setAlertsOpen(false);
+    setProfileExists(hasProfiles);
+    setProfileGate('setup_required');
+    setLoading(false);
+    setTab('dashboard');
+  }, [refreshCoordinator]);
+
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      if (profileGate === 'ready') handleProfileAccessEnded(true);
+    };
+    window.addEventListener('goforgrow:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('goforgrow:unauthorized', handleUnauthorized);
+  }, [handleProfileAccessEnded, profileGate]);
 
   const selectedTask = useMemo(
     () => tasks.find((t) => t.id === selectedTaskId) || null,
@@ -294,7 +379,12 @@ export default function App() {
   );
 
   if (profileGate === 'setup_required') {
-    return <ProfileSetupScreen onProfileCreated={handleProfileCreated} />;
+    return (
+      <ProfileSetupScreen
+        initialMode={profileExists ? 'login' : 'create'}
+        onProfileCreated={handleProfileCreated}
+      />
+    );
   }
 
   if (profileGate === 'checking' || (loading && !activeUser)) {
@@ -324,20 +414,20 @@ export default function App() {
   ).length;
 
   return (
-    <div className={`min-h-screen bg-[#F6F8FB] text-slate-900 pb-24 md:pb-12 ${reducedMotion ? 'reduced-motion' : ''}`}>
+    <div className={`app-shell min-h-screen text-slate-900 pb-24 md:pb-12 ${reducedMotion ? 'reduced-motion' : ''}`}>
       {/* Crisp 3-Zone Top Navigation Bar */}
       <header className="sticky top-0 z-30 bg-white/92 backdrop-blur-md border-b border-slate-200/80">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4 lg:gap-8">
           {/* Zone 1: Brand Wordmark */}
           <button
             type="button"
             onClick={() => setTab('dashboard')}
             className="inline-flex items-center gap-2.5 text-lg font-display font-bold tracking-tight text-slate-900 hover:text-blue-600 transition-colors whitespace-nowrap shrink-0"
           >
-            <span className="w-7 h-7 rounded-lg bg-slate-900 text-white text-xs font-bold inline-flex items-center justify-center shadow-xs">
-              G
+            <span className="app-brand-mark w-7 h-7 rounded-lg bg-slate-900 text-white text-xs font-bold inline-flex items-center justify-center shadow-xs">
+              <Leaf className="w-4 h-4" aria-hidden="true" />
             </span>
-            <span>GoForGrow</span>
+            <span className="max-[359px]:sr-only">GoForGrow</span>
           </button>
 
           {/* Zone 2: Clean Single-Line Text Navigation */}
@@ -362,7 +452,7 @@ export default function App() {
               >
                 {label}
                 {tab === id && (
-                  <span className="absolute inset-x-0 bottom-0 h-0.5 bg-blue-600 rounded-full" />
+                  <span className="absolute inset-x-0 bottom-0 h-0.5 bg-amber-400 rounded-full" />
                 )}
               </button>
             ))}
@@ -374,7 +464,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleOpenCreator}
-              className="min-h-[40px] px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 active:scale-[0.99] shadow-[0_1px_2px_rgba(37,99,235,0.25)] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="min-h-[40px] px-3 sm:px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 active:scale-[0.99] shadow-[0_1px_2px_rgba(37,99,235,0.25)] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
               <span>New Task</span>
@@ -423,7 +513,8 @@ export default function App() {
             recentlyRewardedTaskIds={recentlyRewardedTaskIds}
             api={api}
             onSelectTask={handleSelectTask}
-            onRepublishTask={handleRepublishTask}
+            onOpenTaskChat={openTaskChat}
+            onRepublishTask={handleOpenCreator}
             onOpenCreator={handleOpenCreator}
             onOpenProfile={handleOpenProfile}
             onRefresh={refreshAll}
@@ -432,43 +523,52 @@ export default function App() {
         )}
 
         {tab === 'creator' && activeUser && (
-          <CreatorView
-            tasks={tasks}
-            groups={groups}
-            users={allUsers}
-            activeUser={activeUser}
-            api={api}
-            onSelectTask={handleSelectTask}
-            onRefresh={refreshAll}
-            onToast={showToast}
-          />
+          <Suspense fallback={null}>
+            <CreatorView
+              tasks={tasks}
+              groups={groups}
+              users={allUsers}
+              activeUser={activeUser}
+              api={api}
+              onSelectTask={handleSelectTask}
+              onOpenTaskChat={openTaskChat}
+              onRefresh={refreshAll}
+              onToast={showToast}
+            />
+          </Suspense>
         )}
 
         {tab === 'history' && activeUser && (
-          <TaskHistoryView
-            tasks={tasks}
-            groups={groups}
-            activeUser={activeUser}
-            ledger={ledger}
-            totalBalance={walletBalance}
-            api={api}
-            onSelectTask={handleSelectTask}
-            onRefresh={refreshAll}
-            onToast={showToast}
-          />
+          <Suspense fallback={null}>
+            <TaskHistoryView
+              tasks={tasks}
+              groups={groups}
+              activeUser={activeUser}
+              ledger={ledger}
+              totalBalance={walletBalance}
+              api={api}
+              onSelectTask={handleSelectTask}
+              onOpenTaskChat={openTaskChat}
+              onRefresh={refreshAll}
+              onToast={showToast}
+            />
+          </Suspense>
         )}
 
         {tab === 'profile' && activeUser && (
-          <ProfileView
-            activeUser={activeUser}
-            users={allUsers}
-            groups={groups}
-            ledger={ledger}
-            cashRewardRequests={cashRewardRequests}
-            api={api}
-            onRefresh={refreshAll}
-            onToast={showToast}
-          />
+          <Suspense fallback={null}>
+            <ProfileView
+              activeUser={activeUser}
+              users={allUsers}
+              groups={groups}
+              ledger={ledger}
+              cashRewardRequests={cashRewardRequests}
+              api={api}
+              onRefresh={refreshAll}
+              onToast={showToast}
+              onProfileAccessEnded={handleProfileAccessEnded}
+            />
+          </Suspense>
         )}
       </main>
 
@@ -510,7 +610,10 @@ export default function App() {
             onClick={() => {
               setChatOpen((prev) => {
                 const next = !prev;
-                if (next) setAlertsOpen(false);
+                if (next) {
+                  setAlertsOpen(false);
+                  setChatTarget(null);
+                }
                 return next;
               });
             }}
@@ -532,17 +635,21 @@ export default function App() {
 
           {chatOpen && (
             <div className="fixed inset-x-3 top-18 bottom-36 md:inset-auto md:left-6 md:bottom-20 z-50 md:w-[760px] md:max-w-[calc(100vw-3rem)] md:h-[540px] md:max-h-[calc(100vh-7rem)]">
-              <ChatView
-                activeUser={activeUser}
-                connections={connections}
-                groups={groups}
-                messages={messages}
-                api={api}
-                onAppendMessage={appendMessageIdempotent}
-                onRefresh={refreshAll}
-                onToast={showToast}
-                onClose={() => setChatOpen(false)}
-              />
+              <Suspense fallback={null}>
+                <ChatView
+                  key={chatTarget ? `${chatTarget.userId}-${chatTarget.sequence}` : 'default'}
+                  activeUser={activeUser}
+                  connections={connections}
+                  groups={groups}
+                  messages={messages}
+                  api={api}
+                  initialPeerId={chatTarget?.userId}
+                  onAppendMessage={appendMessageIdempotent}
+                  onRefresh={refreshAll}
+                  onToast={showToast}
+                  onClose={() => setChatOpen(false)}
+                />
+              </Suspense>
             </div>
           )}
 
@@ -585,18 +692,21 @@ export default function App() {
 
           {alertsOpen && (
             <div className="fixed inset-x-3 top-18 bottom-36 md:inset-auto md:right-6 md:bottom-20 z-50 md:w-[700px] md:max-w-[calc(100vw-3rem)] md:h-[540px] md:max-h-[calc(100vh-7rem)]">
-              <NotificationCenterView
-                notifications={notifications}
-                users={allUsers}
-                activeUser={activeUser}
-                reducedMotion={reducedMotion}
-                blinkingEnabled={blinkingEnabled}
-                api={api}
-                onOpenTask={openTaskSheet}
-                onRefresh={refreshAll}
-                onToast={showToast}
-                onClose={() => setAlertsOpen(false)}
-              />
+              <Suspense fallback={null}>
+                <NotificationCenterView
+                  notifications={notifications}
+                  users={allUsers}
+                  activeUser={activeUser}
+                  reducedMotion={reducedMotion}
+                  blinkingEnabled={blinkingEnabled}
+                  api={api}
+                  onOpenTask={openTaskSheet}
+                  onOpenProfile={handleOpenProfile}
+                  onRefresh={refreshAll}
+                  onToast={showToast}
+                  onClose={() => setAlertsOpen(false)}
+                />
+              </Suspense>
             </div>
           )}
         </>
@@ -604,17 +714,13 @@ export default function App() {
 
       {/* Task Detail Sheet / Drawer */}
       {selectedTask && activeUser && (
-        <TaskDetailSheet
-          task={selectedTask}
-          initialMode={taskSheetMode}
-          activeUser={activeUser}
-          allUsers={allUsers}
-          groups={groups}
-          api={api}
-          onClose={handleCloseTaskSheet}
-          onRefresh={refreshAll}
-          onToast={showToast}
-        />
+        <Suspense fallback={null}>
+          <TaskDetailSheet
+            task={selectedTask}
+            api={api}
+            onClose={handleCloseTaskSheet}
+          />
+        </Suspense>
       )}
 
       {/* App Update Banner & Offline Connectivity Indicator */}

@@ -1,195 +1,90 @@
-export type PriorityLevel =
-  | 'P0_CRITICAL'
-  | 'P1_URGENT'
-  | 'P2_HIGH'
-  | 'P3_NORMAL'
-  | 'P4_INFORMATION';
+// Core type definitions
+export type PriorityLevel = 'P0_CRITICAL' | 'P1_URGENT' | 'P2_HIGH' | 'P3_NORMAL' | 'P4_INFORMATION';
 
+// Notification types
 export type NotificationLifecycleState =
-  | 'CREATED'
-  | 'QUEUED'
-  | 'SENT'
-  | 'DELIVERED'
-  | 'READ'
-  | 'ACKNOWLEDGED'
-  | 'SNOOZED'
-  | 'ACTIONED'
-  | 'EXPIRED'
-  | 'ARCHIVED'
-  | 'FAILED';
+  | 'CREATED' | 'QUEUED' | 'SENT' | 'DELIVERED' | 'READ' | 'ACKNOWLEDGED'
+  | 'SNOOZED' | 'ACTIONED' | 'EXPIRED' | 'ARCHIVED' | 'FAILED';
 
 export type NotificationCategory =
-  | 'ALL'
-  | 'UNREAD'
-  | 'ASSIGNED_TASKS'
-  | 'GROUP_TASKS'
-  | 'DEADLINE_ALERTS'
-  | 'POINTS_AND_REWARDS'
-  | 'NOTES_AND_COMMENTS'
-  | 'MESSAGES'
-  | 'APPROVALS'
-  | 'AI_RECOMMENDATIONS'
-  | 'SYSTEM_ALERTS';
+  | 'ALL' | 'UNREAD' | 'ASSIGNED_TASKS' | 'GROUP_TASKS' | 'DEADLINE_ALERTS'
+  | 'POINTS_AND_REWARDS' | 'NOTES_AND_COMMENTS' | 'MESSAGES' | 'APPROVALS'
+  | 'AI_RECOMMENDATIONS' | 'SYSTEM_ALERTS';
 
 export type NotificationActionType =
-  | 'ACCEPT_TASK'
-  | 'DECLINE_TASK'
-  | 'OPEN_TASK'
-  | 'VIEW_TASK_DETAILS'
-  | 'VIEW_REWARD_HISTORY'
-  | 'REPLY_TO_NOTE'
-  | 'REPLY_TO_COMMENT'
-  | 'REVIEW_SUBMISSION'
-  | 'APPROVE_TASK'
-  | 'REJECT_TASK'
-  | 'SNOOZE_REMINDER'
-  | 'ACKNOWLEDGE_ALERT'
-  | 'REPUBLISH_TASK'
-  | 'REASSIGN_TASK'
-  | 'OPEN_GROUP'
-  | 'VIEW_POINTS_WALLET'
-  | 'DISMISS_NOTIFICATION';
+  | 'ACCEPT_TASK' | 'DECLINE_TASK' | 'OPEN_TASK' | 'VIEW_TASK_DETAILS' | 'VIEW_REWARD_HISTORY'
+  | 'REPLY_TO_NOTE' | 'REPLY_TO_COMMENT' | 'REVIEW_SUBMISSION' | 'APPROVE_TASK' | 'REJECT_TASK'
+  | 'ACCEPT_USER_REQUEST' | 'REJECT_USER_REQUEST' | 'SNOOZE_REMINDER' | 'ACKNOWLEDGE_ALERT'
+  | 'REPUBLISH_TASK' | 'REASSIGN_TASK' | 'OPEN_GROUP' | 'VIEW_POINTS_WALLET' | 'DISMISS_NOTIFICATION';
 
+// Note types
 export type NoteType =
-  | 'GENERAL'
-  | 'IMPORTANT'
-  | 'INSTRUCTION'
-  | 'REMINDER'
-  | 'APPROVAL'
-  | 'CORRECTION'
-  | 'PRIVATE'
-  | 'SHARED'
-  | 'AI_GENERATED';
+  | 'GENERAL' | 'IMPORTANT' | 'INSTRUCTION' | 'REMINDER' | 'APPROVAL'
+  | 'CORRECTION' | 'PRIVATE' | 'SHARED' | 'AI_GENERATED';
 
 export type NoteTargetType =
-  | 'INDIVIDUAL_TASK'
-  | 'GROUP_TASK'
-  | 'TASK_STEP'
-  | 'SUBTASK'
-  | 'PROJECT'
-  | 'GROUP'
-  | 'PROFILE';
+  | 'INDIVIDUAL_TASK' | 'GROUP_TASK' | 'TASK_STEP' | 'SUBTASK' | 'PROJECT' | 'GROUP' | 'PROFILE';
 
+// Delivery types
 export type DeliveryChannel =
-  | 'IN_APP_WS'
-  | 'FCM_ANDROID'
-  | 'APNS_IOS'
-  | 'WEB_PUSH'
-  | 'EMAIL'
-  | 'EXTERNAL_WEBHOOK';
+  | 'IN_APP_WS' | 'FCM_ANDROID' | 'APNS_IOS' | 'WEB_PUSH' | 'EMAIL' | 'EXTERNAL_WEBHOOK';
 
+// Task types
 export type TaskType = 'INDIVIDUAL' | 'GROUP';
 export type TaskVisibility = 'PRIVATE' | 'GROUP' | 'ORG_MARKETPLACE';
 export type TaskStatus =
-  | 'DRAFT'
-  | 'PUBLISHED'
-  | 'ASSIGNED'
-  | 'ACCEPTED'
-  | 'IN_PROGRESS'
-  | 'PAUSED'
-  | 'BLOCKED'
-  | 'SUBMITTED'
-  | 'COMPLETED'
-  | 'REOPENED'
-  | 'CANCELLED'
-  | 'EXPIRED'
-  | 'RETURNED'
-  | 'ARCHIVED';
+  | 'DRAFT' | 'PUBLISHED' | 'ASSIGNED' | 'ACCEPTED' | 'IN_PROGRESS' | 'PAUSED' | 'BLOCKED'
+  | 'SUBMITTED' | 'COMPLETED' | 'REOPENED' | 'CANCELLED' | 'EXPIRED' | 'RETURNED' | 'ARCHIVED';
+
+export const COMPLETABLE_TASK_STATUSES: ReadonlySet<string> = new Set([
+  'ASSIGNED', 'ACCEPTED', 'IN_PROGRESS', 'PAUSED', 'BLOCKED', 'REOPENED',
+]);
+
+// Helper to create event constant objects from arrays (reduces verbosity)
+const createEvents = (events: string[]) => Object.fromEntries(events.map(e => [e, e])) as Record<string, string>;
 
 export const BUILTIN_EVENTS = {
-  // Task Events
-  TASK_CREATED: 'TASK_CREATED',
-  TASK_PUBLISHED: 'TASK_PUBLISHED',
-  TASK_ASSIGNED: 'TASK_ASSIGNED',
-  TASK_REASSIGNED: 'TASK_REASSIGNED',
-  TASK_ACCEPTED: 'TASK_ACCEPTED',
-  TASK_DECLINED: 'TASK_DECLINED',
-  TASK_STARTED: 'TASK_STARTED',
-  TASK_UPDATED: 'TASK_UPDATED',
-  TASK_PAUSED: 'TASK_PAUSED',
-  TASK_RESUMED: 'TASK_RESUMED',
-  TASK_BLOCKED: 'TASK_BLOCKED',
-  TASK_SUBMITTED: 'TASK_SUBMITTED',
-  TASK_COMPLETED: 'TASK_COMPLETED',
-  TASK_REOPENED: 'TASK_REOPENED',
-  TASK_CANCELLED: 'TASK_CANCELLED',
-  TASK_EXPIRED: 'TASK_EXPIRED',
-  TASK_RETURNED: 'TASK_RETURNED',
-  TASK_REPUBLISHED: 'TASK_REPUBLISHED',
-  TASK_ARCHIVED: 'TASK_ARCHIVED',
-  TASK_TRANSFERRED: 'TASK_TRANSFERRED',
-  TASK_TRANSFER_ACCEPTED: 'TASK_TRANSFER_ACCEPTED',
-  // Workflow Events
-  STEP_CREATED: 'STEP_CREATED',
-  STEP_ASSIGNED: 'STEP_ASSIGNED',
-  STEP_STARTED: 'STEP_STARTED',
-  STEP_COMPLETED: 'STEP_COMPLETED',
-  STEP_BLOCKED: 'STEP_BLOCKED',
-  STEP_OVERDUE: 'STEP_OVERDUE',
-  SUBTASK_CREATED: 'SUBTASK_CREATED',
-  SUBTASK_ASSIGNED: 'SUBTASK_ASSIGNED',
-  SUBTASK_COMPLETED: 'SUBTASK_COMPLETED',
-  DEPENDENCY_COMPLETED: 'DEPENDENCY_COMPLETED',
-  NEXT_STEP_ACTIVATED: 'NEXT_STEP_ACTIVATED',
-  // Timing Events
-  ACCEPTANCE_DEADLINE_APPROACHING: 'ACCEPTANCE_DEADLINE_APPROACHING',
-  ACCEPTANCE_DEADLINE_EXPIRED: 'ACCEPTANCE_DEADLINE_EXPIRED',
-  COMPLETION_DEADLINE_APPROACHING: 'COMPLETION_DEADLINE_APPROACHING',
-  COMPLETION_DEADLINE_EXPIRED: 'COMPLETION_DEADLINE_EXPIRED',
-  DEADLINE_CHANGED: 'DEADLINE_CHANGED',
-  TASK_OVERDUE: 'TASK_OVERDUE',
-  REMINDER_TRIGGERED: 'REMINDER_TRIGGERED',
-  // Points and Reward Events
-  POINTS_INCREASED: 'POINTS_INCREASED',
-  POINTS_DECREASED: 'POINTS_DECREASED',
-  POINTS_DECAY_THRESHOLD_REACHED: 'POINTS_DECAY_THRESHOLD_REACHED',
-  REWARD_POLICY_CHANGED: 'REWARD_POLICY_CHANGED',
-  BONUS_ADDED: 'BONUS_ADDED',
-  PENALTY_APPLIED: 'PENALTY_APPLIED',
-  POINTS_CREDITED: 'POINTS_CREDITED',
-  POINTS_ADJUSTED: 'POINTS_ADJUSTED',
-  POINTS_REDEEMED: 'POINTS_REDEEMED',
-  REWARD_VERIFICATION_PENDING: 'REWARD_VERIFICATION_PENDING',
-  // Notes and Communication Events
-  NOTE_CREATED: 'NOTE_CREATED',
-  NOTE_UPDATED: 'NOTE_UPDATED',
-  NOTE_ASSIGNED: 'NOTE_ASSIGNED',
-  NOTE_MENTIONED: 'NOTE_MENTIONED',
-  COMMENT_ADDED: 'COMMENT_ADDED',
-  COMMENT_REPLIED: 'COMMENT_REPLIED',
-  MESSAGE_RECEIVED: 'MESSAGE_RECEIVED',
-  ATTACHMENT_ADDED: 'ATTACHMENT_ADDED',
-  ATTACHMENT_UPDATED: 'ATTACHMENT_UPDATED',
-  USER_MENTIONED: 'USER_MENTIONED',
-  // Group Events
-  GROUP_CREATED: 'GROUP_CREATED',
-  GROUP_MEMBER_ADDED: 'GROUP_MEMBER_ADDED',
-  GROUP_MEMBER_REMOVED: 'GROUP_MEMBER_REMOVED',
-  GROUP_TASK_ASSIGNED: 'GROUP_TASK_ASSIGNED',
-  GROUP_TASK_ACCEPTED: 'GROUP_TASK_ACCEPTED',
-  GROUP_TASK_COMPLETED: 'GROUP_TASK_COMPLETED',
-  GROUP_ANNOUNCEMENT: 'GROUP_ANNOUNCEMENT',
-  GROUP_ROLE_CHANGED: 'GROUP_ROLE_CHANGED',
-  // AI and Automation Events
-  AI_TASK_RECOMMENDED: 'AI_TASK_RECOMMENDED',
-  AI_TASK_CREATED: 'AI_TASK_CREATED',
-  AI_TASK_ASSIGNED: 'AI_TASK_ASSIGNED',
-  AI_FOLLOW_UP_GENERATED: 'AI_FOLLOW_UP_GENERATED',
-  AI_APPROVAL_REQUIRED: 'AI_APPROVAL_REQUIRED',
-  AI_AUTOMATION_STARTED: 'AI_AUTOMATION_STARTED',
-  AI_AUTOMATION_COMPLETED: 'AI_AUTOMATION_COMPLETED',
-  AI_AUTOMATION_FAILED: 'AI_AUTOMATION_FAILED',
-  AI_TASK_ESCALATED: 'AI_TASK_ESCALATED',
-  // Verification Events
-  VERIFICATION_REQUESTED: 'VERIFICATION_REQUESTED',
-  VERIFICATION_COMPLETED: 'VERIFICATION_COMPLETED',
-  APPROVAL_REQUESTED: 'APPROVAL_REQUESTED',
-  APPROVAL_GRANTED: 'APPROVAL_GRANTED',
-  APPROVAL_REJECTED: 'APPROVAL_REJECTED',
-  CORRECTION_REQUIRED: 'CORRECTION_REQUIRED',
-  DISPUTE_CREATED: 'DISPUTE_CREATED',
-  DISPUTE_RESOLVED: 'DISPUTE_RESOLVED',
+  ...createEvents([
+    // Task Events
+    'TASK_CREATED', 'TASK_PUBLISHED', 'TASK_ASSIGNED', 'TASK_REASSIGNED', 'TASK_ACCEPTED',
+    'TASK_DECLINED', 'TASK_STARTED', 'TASK_UPDATED', 'TASK_PAUSED', 'TASK_RESUMED',
+    'TASK_BLOCKED', 'TASK_SUBMITTED', 'TASK_COMPLETED', 'TASK_REOPENED', 'TASK_CANCELLED',
+    'TASK_EXPIRED', 'TASK_RETURNED', 'TASK_REPUBLISHED', 'TASK_ARCHIVED', 'TASK_TRANSFERRED',
+    'TASK_TRANSFER_ACCEPTED', 'TASK_TRANSFER_NOTICE',
+    // Workflow Events
+    'STEP_CREATED', 'STEP_ASSIGNED', 'STEP_STARTED', 'STEP_COMPLETED', 'STEP_BLOCKED',
+    'STEP_OVERDUE', 'SUBTASK_CREATED', 'SUBTASK_ASSIGNED', 'SUBTASK_COMPLETED',
+    'DEPENDENCY_COMPLETED', 'NEXT_STEP_ACTIVATED',
+    // Timing Events
+    'ACCEPTANCE_DEADLINE_APPROACHING', 'ACCEPTANCE_DEADLINE_EXPIRED', 'COMPLETION_DEADLINE_APPROACHING',
+    'COMPLETION_DEADLINE_EXPIRED', 'DEADLINE_CHANGED', 'TASK_OVERDUE', 'REMINDER_TRIGGERED',
+    // Points and Reward Events
+    'POINTS_INCREASED', 'POINTS_DECREASED', 'POINTS_DECAY_THRESHOLD_REACHED', 'REWARD_POLICY_CHANGED',
+    'BONUS_ADDED', 'PENALTY_APPLIED', 'POINTS_CREDITED', 'POINTS_ADJUSTED', 'POINTS_REDEEMED',
+    'REWARD_VERIFICATION_PENDING',
+    // Notes and Communication Events
+    'NOTE_CREATED', 'NOTE_UPDATED', 'NOTE_ASSIGNED', 'NOTE_MENTIONED', 'COMMENT_ADDED',
+    'COMMENT_REPLIED', 'MESSAGE_RECEIVED', 'ATTACHMENT_ADDED', 'ATTACHMENT_UPDATED',
+    'USER_MENTIONED',
+    // Group Events
+    'GROUP_CREATED', 'GROUP_MEMBER_ADDED', 'GROUP_MEMBER_REMOVED', 'GROUP_TASK_ASSIGNED',
+    'GROUP_TASK_ACCEPTED', 'GROUP_TASK_COMPLETED', 'GROUP_ANNOUNCEMENT', 'GROUP_ROLE_CHANGED',
+    // AI and Automation Events
+    'AI_TASK_RECOMMENDED', 'AI_TASK_CREATED', 'AI_TASK_ASSIGNED', 'AI_FOLLOW_UP_GENERATED',
+    'AI_APPROVAL_REQUIRED', 'AI_AUTOMATION_STARTED', 'AI_AUTOMATION_COMPLETED', 'AI_AUTOMATION_FAILED',
+    'AI_TASK_ESCALATED',
+    // Verification Events
+    'VERIFICATION_REQUESTED', 'VERIFICATION_COMPLETED', 'APPROVAL_REQUESTED', 'APPROVAL_GRANTED',
+    'APPROVAL_REJECTED', 'CORRECTION_REQUIRED', 'DISPUTE_CREATED', 'DISPUTE_RESOLVED',
+  ]),
 } as const;
+
+// Common status types
+type RequestStatus = 'PENDING' | 'APPROVED' | 'DECLINED' | 'REJECTED';
+type ConnectionStatus = 'NONE' | 'PENDING_OUTGOING' | 'PENDING_INCOMING' | 'ACCEPTED' | 'REJECTED';
+type StepStatus = 'PENDING' | 'ACTIVE' | 'IN_PROGRESS' | 'BLOCKED' | 'COMPLETED' | 'OVERDUE';
+type DeliveryStatus = 'QUEUED' | 'SENT' | 'DELIVERED' | 'FAILED' | 'RETRYING';
+type ApprovalStatus = 'PENDING' | 'ACCEPTED' | 'DENIED';
 
 export interface UserProfile {
   id: string;
@@ -227,12 +122,10 @@ export interface UserConnectionDTO {
 export interface UserLookupResultDTO {
   id: string;
   user_code: string;
-  mobile_id: string;
-  email: string;
   name: string;
   role: string;
   avatar_initials: string;
-  connection_status: 'NONE' | 'PENDING_OUTGOING' | 'PENDING_INCOMING' | 'ACCEPTED' | 'REJECTED';
+  connection_status: ConnectionStatus;
   connection_id?: string | null;
 }
 
@@ -264,7 +157,7 @@ export interface TaskStepDTO {
   title: string;
   assignee_id: string | null;
   assignee_name?: string | null;
-  status: 'PENDING' | 'ACTIVE' | 'IN_PROGRESS' | 'BLOCKED' | 'COMPLETED' | 'OVERDUE';
+  status: StepStatus;
   depends_on_step_id: string | null;
   deadline: string | null;
 }
@@ -352,7 +245,7 @@ export interface TaskModifyRequestDTO {
   requester_name?: string;
   requester_user_code?: string;
   request_type?: 'MODIFY' | 'PAUSE';
-  status: 'PENDING' | 'APPROVED' | 'DECLINED';
+  status: RequestStatus;
   proposed_title: string | null;
   proposed_description: string | null;
   proposed_points: number | null;
@@ -412,8 +305,10 @@ export interface TaskDTO {
   current_points: number;
   decay_rate_per_min: number;
   decay_floor_points: number;
+  points_decay_started_at?: string | null;
   acceptance_deadline: string | null;
   completion_deadline: string | null;
+  completion_duration_minutes?: number | null;
   recurring_cron: string | null;
   custom_reminders: string[];
   creator_priority_override: PriorityLevel | null;
@@ -421,8 +316,8 @@ export interface TaskDTO {
   requires_verification: boolean;
   ai_recommended: boolean;
   is_fixed_assignment?: boolean;
-  transfer_permission_status?: 'NONE' | 'REQUESTED' | 'APPROVED' | 'DENIED';
   pre_submit_status?: string | null;
+  submitted_at?: string | null;
   last_submission_decision?: 'ACCEPTED' | 'REVOKED' | 'DECLINED' | null;
   last_submission_note?: string | null;
   created_at: string;
@@ -525,7 +420,7 @@ export interface CashRewardRequestDTO {
   recipient_avatar_initials: string;
   points: number;
   note: string;
-  status: 'PENDING' | 'ACCEPTED' | 'DENIED';
+  status: ApprovalStatus;
   response_note: string;
   created_at: string;
   responded_at: string | null;
@@ -580,7 +475,7 @@ export interface DeliveryLogDTO {
   notification_id: string;
   user_id: string;
   channel: DeliveryChannel;
-  status: 'QUEUED' | 'SENT' | 'DELIVERED' | 'FAILED' | 'RETRYING';
+  status: DeliveryStatus;
   attempt_count: number;
   max_attempts: number;
   next_retry_at: string | null;
@@ -589,3 +484,4 @@ export interface DeliveryLogDTO {
   confirmed_at: string | null;
   created_at: string;
 }
+

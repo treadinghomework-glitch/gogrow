@@ -25,14 +25,20 @@ interface ChatViewProps {
   groups: GroupDTO[];
   messages: MessageDTO[];
   api: ApiClient;
+  initialPeerId?: string;
   onAppendMessage: (msg: MessageDTO) => void;
   onRefresh: () => Promise<void>;
   onToast: (msg: string, isError?: boolean) => void;
   onClose?: () => void;
 }
 
+type ChatUser = Pick<
+  UserConnectionDTO['other_user'],
+  'id' | 'user_code' | 'name' | 'role' | 'avatar_initials'
+>;
+
 type SelectedChat =
-  | { type: 'INDIVIDUAL'; user: UserConnectionDTO['other_user'] }
+  | { type: 'INDIVIDUAL'; user: ChatUser }
   | { type: 'GROUP'; group: GroupDTO };
 
 function formatMessageTime(iso: string): string {
@@ -53,6 +59,7 @@ export const ChatView: React.FC<ChatViewProps> = React.memo(
     groups,
     messages,
     api,
+    initialPeerId,
     onAppendMessage,
     onRefresh,
     onToast,
@@ -63,8 +70,13 @@ export const ChatView: React.FC<ChatViewProps> = React.memo(
     const [searching, setSearching] = useState(false);
     const [busyConnId, setBusyConnId] = useState<string | null>(null);
 
-    const [selectedChat, setSelectedChat] = useState<SelectedChat | null>(null);
-    const [mobilePanel, setMobilePanel] = useState<'list' | 'thread'>('list');
+    const [selectedChat, setSelectedChat] = useState<SelectedChat | null>(() => {
+      const peer = connections.find((connection) =>
+        connection.status === 'ACCEPTED' && connection.other_user.id === initialPeerId
+      )?.other_user;
+      return peer ? { type: 'INDIVIDUAL', user: peer } : null;
+    });
+    const [mobilePanel, setMobilePanel] = useState<'list' | 'thread'>(initialPeerId ? 'thread' : 'list');
     const [draft, setDraft] = useState('');
     const [sending, setSending] = useState(false);
 
@@ -195,7 +207,7 @@ export const ChatView: React.FC<ChatViewProps> = React.memo(
     const handleRespondRequest = async (
       connId: string,
       action: 'ACCEPT' | 'REJECT',
-      userToOpen?: UserConnectionDTO['other_user']
+      userToOpen?: ChatUser
     ) => {
       setBusyConnId(connId);
       try {
@@ -299,7 +311,7 @@ export const ChatView: React.FC<ChatViewProps> = React.memo(
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search profile @user_id, name, mobile..."
+                  placeholder="Search profile by name or @user_id..."
                   className="w-full min-h-[40px] pl-9 pr-8 rounded-lg border border-slate-300 text-xs sm:text-sm focus:outline-none focus:border-blue-500"
                 />
                 {searchQuery && (
@@ -340,7 +352,6 @@ export const ChatView: React.FC<ChatViewProps> = React.memo(
                             </div>
                             <div className="text-[11px] text-slate-500 truncate">
                               <span className="font-mono text-blue-700">@{u.user_code}</span>
-                              {u.mobile_id ? ` · ${u.mobile_id}` : ''}
                             </div>
                           </div>
 
@@ -618,7 +629,6 @@ export const ChatView: React.FC<ChatViewProps> = React.memo(
                           <span className="font-mono text-blue-700">
                             @{selectedChat.user.user_code}
                           </span>
-                          {selectedChat.user.mobile_id ? ` · ${selectedChat.user.mobile_id}` : ''}
                         </div>
                       </div>
                     </div>

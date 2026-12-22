@@ -38,6 +38,7 @@ interface ProfileViewProps {
   api: ApiClient;
   onRefresh: () => Promise<void>;
   onToast: (msg: string, isError?: boolean) => void;
+  onProfileAccessEnded: (hasProfiles: boolean) => void;
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
@@ -49,13 +50,12 @@ export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
   api,
   onRefresh,
   onToast,
+  onProfileAccessEnded,
 }) => {
   const orgUsers = useMemo(
     () => users.filter((u) => u.org_id === activeUser.org_id),
     [users, activeUser.org_id]
   );
-
-  const [profileTab, setProfileTab] = useState<'rewards' | 'groups' | 'connections'>('rewards');
 
   // Edit Active Profile State (User ID is permanently immutable)
   const [editingProfile, setEditingProfile] = useState(false);
@@ -70,6 +70,10 @@ export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
   const [searchingLookup, setSearchingLookup] = useState(false);
   const [connections, setConnections] = useState<UserConnectionDTO[]>([]);
   const [busyConn, setBusyConn] = useState(false);
+  const [accountActionBusy, setAccountActionBusy] = useState(false);
+  const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteConfirmation, setDeleteConfirmation] = useState('');
 
   // Group Management & Fixed Popup Modal State
   const [groupName, setGroupName] = useState('');
@@ -111,7 +115,7 @@ export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
     loadConnections();
   }, [loadConnections, activeUser.id]);
 
-  // Search-only Lookup by @user_id, mobile, mail, or name
+  // Search-only lookup by unique user ID or name
   useEffect(() => {
     const clean = lookupQuery.trim();
     if (clean.length < 2) {
@@ -160,6 +164,32 @@ export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
     }
   };
 
+  const handleSignOut = async () => {
+    setAccountActionBusy(true);
+    try {
+      const result = await api.request<{ initialized: boolean }>('/auth/logout', { method: 'POST' });
+      onProfileAccessEnded(result.initialized);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Unable to sign out', true);
+      setAccountActionBusy(false);
+    }
+  };
+
+  const handleDeleteAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAccountActionBusy(true);
+    try {
+      const result = await api.request<{ initialized: boolean }>('/account', {
+        method: 'DELETE',
+        body: JSON.stringify({ password: deletePassword, confirmation: deleteConfirmation }),
+      });
+      onProfileAccessEnded(result.initialized);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Unable to delete account', true);
+      setAccountActionBusy(false);
+    }
+  };
+
   const handleSendAddRequest = async (targetUserCodeOrId: string) => {
     setBusyConn(true);
     try {
@@ -200,6 +230,7 @@ export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
       await api.request(`/connections/${connId}`, { method: 'DELETE' });
       onToast('Connection removed');
       await loadConnections();
+      await onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Failed to remove connection', true);
     } finally {
@@ -463,96 +494,95 @@ export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
             </div>
           </form>
         )}
+
+        <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-slate-500">Manage access to this profile on this app.</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={accountActionBusy}
+              onClick={() => void handleSignOut()}
+              className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 disabled:opacity-50 inline-flex items-center gap-1.5"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </button>
+            <button
+              type="button"
+              disabled={accountActionBusy}
+              onClick={() => setDeleteAccountOpen(true)}
+              className="min-h-[40px] px-3.5 py-2 rounded-lg border border-red-200 bg-white text-red-700 text-xs font-semibold hover:bg-red-50 disabled:opacity-50 inline-flex items-center gap-1.5"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Delete Account
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Cross-Platform App Installer (Android, iOS, Tablet & PC) */}
       <PWAInstallButton variant="profile" onToast={onToast} />
 
-      {/* Profile Section Navigation Tabs */}
-      <div className="border-b border-slate-200/90 flex items-center gap-1 overflow-x-auto">
-        <button
-          type="button"
-          onClick={() => setProfileTab('rewards')}
-          className={`relative min-h-[44px] px-4 py-2.5 text-sm font-semibold whitespace-nowrap inline-flex items-center gap-2 transition-colors ${
-            profileTab === 'rewards'
-              ? 'text-blue-700'
-              : 'text-slate-500 hover:text-slate-900'
-          }`}
+      <div className="flex flex-col gap-6">
+      <nav aria-label="Profile sections" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <a
+          href="#profile-connections"
+          className="flex min-h-[76px] items-center gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-slate-700 shadow-sm transition hover:border-blue-300 hover:bg-blue-50/40"
         >
-          <Coins className="w-4 h-4 shrink-0" />
-          <span>Rewards &amp; Wallet</span>
-          {pendingIncomingCashCount > 0 && (
-            <span className="font-mono text-[11px] font-bold text-amber-700 tabular-nums">
-              ({pendingIncomingCashCount} pending)
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700">
+            <UserPlus className="h-5 w-5" />
+          </span>
+          <span className="min-w-0">
+            <span className="block text-sm font-semibold">Connections</span>
+            <span className="block text-xs text-slate-500">
+              {addedUsers.length} added
+              {incomingRequests.length > 0 ? ` · ${incomingRequests.length} new` : ''}
             </span>
-          )}
-          {profileTab === 'rewards' && (
-            <span className="absolute bottom-0 left-3 right-3 h-0.5 rounded-full bg-blue-600" />
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setProfileTab('groups')}
-          className={`relative min-h-[44px] px-4 py-2.5 text-sm font-semibold whitespace-nowrap inline-flex items-center gap-2 transition-colors ${
-            profileTab === 'groups'
-              ? 'text-blue-700'
-              : 'text-slate-500 hover:text-slate-900'
-          }`}
+          </span>
+        </a>
+        <a
+          href="#profile-groups"
+          className="flex min-h-[76px] items-center gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-slate-700 shadow-sm transition hover:border-blue-300 hover:bg-blue-50/40"
         >
-          <Users className="w-4 h-4 shrink-0" />
-          <span>Groups</span>
-          <span className="font-mono text-xs text-slate-400 tabular-nums">({groups.length})</span>
-          {profileTab === 'groups' && (
-            <span className="absolute bottom-0 left-3 right-3 h-0.5 rounded-full bg-blue-600" />
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setProfileTab('connections')}
-          className={`relative min-h-[44px] px-4 py-2.5 text-sm font-semibold whitespace-nowrap inline-flex items-center gap-2 transition-colors ${
-            profileTab === 'connections'
-              ? 'text-blue-700'
-              : 'text-slate-500 hover:text-slate-900'
-          }`}
-        >
-          <UserPlus className="w-4 h-4 shrink-0" />
-          <span>Connections</span>
-          <span className="font-mono text-xs text-slate-400 tabular-nums">({addedUsers.length})</span>
-          {incomingRequests.length > 0 && (
-            <span className="font-mono text-[11px] font-bold text-blue-600 tabular-nums">
-              · {incomingRequests.length} new
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700">
+            <Users className="h-5 w-5" />
+          </span>
+          <span className="min-w-0">
+            <span className="block text-sm font-semibold">Groups</span>
+            <span className="block text-xs text-slate-500">
+              {groups.length} {groups.length === 1 ? 'group' : 'groups'}
             </span>
-          )}
-          {profileTab === 'connections' && (
-            <span className="absolute bottom-0 left-3 right-3 h-0.5 rounded-full bg-blue-600" />
-          )}
-        </button>
+          </span>
+        </a>
+        <a
+          href="#profile-rewards"
+          className="flex min-h-[76px] items-center gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-slate-700 shadow-sm transition hover:border-blue-300 hover:bg-blue-50/40"
+        >
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
+            <Coins className="h-5 w-5" />
+          </span>
+          <span className="min-w-0">
+            <span className="block text-sm font-semibold">Rewards &amp; Wallet</span>
+            <span className="block text-xs text-slate-500">
+              {pendingIncomingCashCount > 0
+                ? `${pendingIncomingCashCount} pending request${pendingIncomingCashCount === 1 ? '' : 's'}`
+                : 'Points, rewards, and activity'}
+            </span>
+          </span>
+        </a>
+      </nav>
+
+      <section id="profile-connections" className="order-1 scroll-mt-4 space-y-5">
+      <div>
+        <h2 className="text-lg font-bold tracking-tight text-slate-900">Connections</h2>
+        <p className="mt-1 text-sm text-slate-500">Find people, manage requests, and view your added users.</p>
       </div>
-
-      {/* Tab 1: Rewards Panel */}
-      {profileTab === 'rewards' && (
-        <RewardsPanel
-          activeUser={activeUser}
-          orgUsers={orgUsers}
-          ledger={ledger}
-          cashRewardRequests={cashRewardRequests}
-          api={api}
-          onRefresh={onRefresh}
-          onToast={onToast}
-        />
-      )}
-
-      {/* Tab 3: Connections (Find & Request User + Requests & Added Users) */}
-      {profileTab === 'connections' && (
-        <div className="space-y-5">
       {/* Search Lookup ID -> Send Add User Request */}
       <div className="bg-white border border-slate-200/80 rounded-2xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
         <div>
           <h2 className="text-base font-bold text-slate-900">Find &amp; Request User</h2>
           <p className="text-xs text-slate-500">
-            Search by User ID, Mobile ID, Mail ID, or Name to send an Add User request. Once accepted, you can create groups and assign members together.
+            Search by name or unique User ID to send an Add User request. Once accepted, you can create groups and assign members together.
           </p>
         </div>
 
@@ -562,7 +592,7 @@ export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
             type="text"
             value={lookupQuery}
             onChange={(e) => setLookupQuery(e.target.value)}
-            placeholder="Enter @user_id, mobile ID, mail ID, or name to search..."
+            placeholder="Search by name or @user_id..."
             className="w-full min-h-[44px] pl-9 pr-3 rounded-lg border border-slate-300 text-sm"
           />
         </div>
@@ -590,11 +620,6 @@ export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
                     <span className="font-mono text-xs font-semibold text-blue-700">
                       @{u.user_code}
                     </span>
-                  </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
-                    <span className="font-mono">{u.mobile_id}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{u.email}</span>
                   </div>
                 </div>
 
@@ -772,11 +797,10 @@ export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
           )}
         </div>
       </div>
-        </div>
-      )}
+      </section>
 
-      {/* Tab 2: Create Group & Group Cards */}
-      {profileTab === 'groups' && (
+      <section id="profile-groups" className="order-2 scroll-mt-4 space-y-3">
+      <h2 className="text-lg font-bold tracking-tight text-slate-900">Groups</h2>
       <div className="bg-white border border-slate-200/80 rounded-2xl p-5 space-y-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
         <div>
           <h2 className="text-base font-bold text-slate-900">Groups &amp; Admin Rights</h2>
@@ -903,7 +927,20 @@ export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
           </div>
         )}
       </div>
-      )}
+      </section>
+      <section id="profile-rewards" className="order-3 scroll-mt-4 space-y-3">
+        <h2 className="text-lg font-bold tracking-tight text-slate-900">Rewards &amp; Wallet</h2>
+        <RewardsPanel
+          activeUser={activeUser}
+          orgUsers={orgUsers}
+          ledger={ledger}
+          cashRewardRequests={cashRewardRequests}
+          api={api}
+          onRefresh={onRefresh}
+          onToast={onToast}
+        />
+      </section>
+      </div>
 
       {/* Fixed Popup 1: Select Added Users (Tick) when Creating Group */}
       {createGroupPopupOpen && (
@@ -1171,6 +1208,72 @@ export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {deleteAccountOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-4">
+          <form
+            onSubmit={handleDeleteAccount}
+            className="w-full max-w-md rounded-2xl bg-white border border-red-200 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-red-100">
+              <h2 className="text-lg font-bold text-red-800">Delete Account</h2>
+              <p className="mt-1 text-sm text-slate-600">
+                This permanently deletes your profile, wallet history, messages, notes, and notifications. Tasks you created or were assigned to, and groups you administer, will also be deleted. This cannot be undone.
+              </p>
+            </div>
+            <div className="p-5 space-y-4">
+              <div>
+                <label htmlFor="delete-account-password" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Confirm with your password
+                </label>
+                <input
+                  id="delete-account-password"
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  value={deletePassword}
+                  onChange={(e) => setDeletePassword(e.target.value)}
+                  className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor="delete-account-confirmation" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Type DELETE to confirm
+                </label>
+                <input
+                  id="delete-account-confirmation"
+                  type="text"
+                  required
+                  value={deleteConfirmation}
+                  onChange={(e) => setDeleteConfirmation(e.target.value)}
+                  className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono"
+                />
+              </div>
+            </div>
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={accountActionBusy}
+                onClick={() => {
+                  setDeleteAccountOpen(false);
+                  setDeletePassword('');
+                  setDeleteConfirmation('');
+                }}
+                className="min-h-[42px] px-4 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={accountActionBusy || deleteConfirmation !== 'DELETE' || !deletePassword}
+                className="min-h-[42px] px-4 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50"
+              >
+                {accountActionBusy ? 'Deleting…' : 'Permanently Delete'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

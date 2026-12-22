@@ -85,6 +85,59 @@ export function resolveAuthorizedRecipients(
   const task = params.task;
   const gid = params.groupId || task?.group_id || null;
 
+  if (params.eventType === BUILTIN_EVENTS.TASK_TRANSFERRED) {
+    if (task?.pending_transfer_to_id) add(task.pending_transfer_to_id, 'TRANSFER_RECIPIENT');
+    return filterByPreferences(
+      db,
+      params,
+      Array.from(map.entries()).map(([user_id, role_reason]) => ({ user_id, role_reason }))
+    );
+  }
+
+  if (params.eventType === BUILTIN_EVENTS.TASK_TRANSFER_NOTICE) {
+    if (task && task.creator_id !== params.actorId) add(task.creator_id, 'CREATOR');
+    return filterByPreferences(
+      db,
+      params,
+      Array.from(map.entries()).map(([user_id, role_reason]) => ({ user_id, role_reason }))
+    );
+  }
+
+  if (params.eventType === BUILTIN_EVENTS.TASK_TRANSFER_ACCEPTED) {
+    const previousHolderId =
+      typeof params.payload.previousHolderId === 'string' ? params.payload.previousHolderId : null;
+    if (previousHolderId && previousHolderId !== task?.creator_id) {
+      add(previousHolderId, 'PREVIOUS_HOLDER');
+    }
+    return filterByPreferences(
+      db,
+      params,
+      Array.from(map.entries()).map(([user_id, role_reason]) => ({ user_id, role_reason }))
+    );
+  }
+
+  if (params.eventType === BUILTIN_EVENTS.TASK_DECLINED && params.payload.transferDeclined === true) {
+    const transferSenderId =
+      typeof params.payload.targetUserId === 'string' ? params.payload.targetUserId : null;
+    if (transferSenderId && transferSenderId !== task?.creator_id) {
+      add(transferSenderId, 'TRANSFER_SENDER');
+    }
+    return filterByPreferences(
+      db,
+      params,
+      Array.from(map.entries()).map(([user_id, role_reason]) => ({ user_id, role_reason }))
+    );
+  }
+
+  if (task && (params.eventType === BUILTIN_EVENTS.TASK_SUBMITTED || params.eventType === BUILTIN_EVENTS.APPROVAL_REQUESTED)) {
+    add(task.creator_id, 'CREATOR');
+    return filterByPreferences(
+      db,
+      params,
+      Array.from(map.entries()).map(([user_id, role_reason]) => ({ user_id, role_reason }))
+    );
+  }
+
   // Private note strict isolation: ONLY author, assigned_to_id, and explicit mentions in same org
   if (params.note && params.note.visibility === 'PRIVATE') {
     add(params.note.author_id, 'NOTE_AUTHOR');
@@ -117,6 +170,27 @@ export function resolveAuthorizedRecipients(
       }
     }
     return filterByPreferences(db, params, Array.from(map.entries()).map(([user_id, role_reason]) => ({ user_id, role_reason })));
+  }
+
+  if (params.eventType === BUILTIN_EVENTS.GROUP_MEMBER_ADDED) {
+    add(typeof params.payload.targetUserId === 'string' ? params.payload.targetUserId : null, 'GROUP_MEMBER_ADDED');
+    return filterByPreferences(
+      db,
+      params,
+      Array.from(map.entries()).map(([user_id, role_reason]) => ({ user_id, role_reason }))
+    );
+  }
+
+  if (
+    params.eventType === BUILTIN_EVENTS.APPROVAL_REQUESTED &&
+    typeof params.payload.modifyRequestId === 'string'
+  ) {
+    add(typeof params.payload.targetUserId === 'string' ? params.payload.targetUserId : null, 'APPROVAL_TARGET');
+    return filterByPreferences(
+      db,
+      params,
+      Array.from(map.entries()).map(([user_id, role_reason]) => ({ user_id, role_reason }))
+    );
   }
 
   // Standard authorized routing
