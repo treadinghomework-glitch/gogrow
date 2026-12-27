@@ -452,6 +452,13 @@ export async function runAuthenticationIntegrationTests(): Promise<void> {
     }));
     const individualCard = renderCard(detailedTask);
     assert.match(individualCard, /Alice Example/);
+    const activeCreatorCard = renderCard({ ...detailedTask, status: 'IN_PROGRESS' });
+    assert.doesNotMatch(activeCreatorCard, /Change .* status to Cancelled|>Cancelled<\/button>/);
+    const cancellation = await request('/tasks/workspace_created/status', {
+      method: 'PATCH', headers: { cookie: aliceCookie, 'content-type': 'application/json' }, body: JSON.stringify({ status: 'CANCELLED' }),
+    });
+    assert.equal(cancellation.status, 410);
+    assert.match((await cancellation.json() as { error: string }).error, /no longer supported/);
     assert.match(individualCard, />Message<\/span>/);
     assert.match(individualCard, />Points \/ Time<\/button>/);
     assert.match(individualCard, /aria-expanded="false"[^>]*>[\s\S]*?Notes/);

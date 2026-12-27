@@ -164,11 +164,6 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
     const pendingModifyRequest = (task.modify_requests || []).find(
       (mr) => mr.status === 'PENDING' && mr.request_type !== 'PAUSE'
     );
-    const canCancelTask =
-      !task.pending_transfer_to_id &&
-      task.status === 'IN_PROGRESS' &&
-      isCreator;
-
     const shouldBlink =
       !reducedMotion && blinkingEnabled && (task.has_unread_alert || isIncomingTransfer);
     const isDeadlineSoon =
@@ -723,19 +718,6 @@ export const HorizontalTaskBox: React.FC<HorizontalTaskBoxProps> = React.memo(
               >
                 <Users className="w-3.5 h-3.5" />
                 {openPanel === 'transfer' ? 'Close Transfer' : 'Transfer'}
-              </button>
-            )}
-
-            {/* Quick Status Actions */}
-            {canCancelTask && (
-              <button
-                type="button"
-                aria-label={`Change ${task.title} status to Cancelled`}
-                disabled={busy}
-                onClick={(e) => handleStatusChange('CANCELLED', e)}
-                className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-red-200 bg-white text-red-700 hover:bg-red-50 text-xs font-semibold disabled:opacity-50 whitespace-nowrap"
-              >
-                Cancelled
               </button>
             )}
 

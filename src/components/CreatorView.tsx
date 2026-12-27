@@ -1013,10 +1013,10 @@ export const CreatorView: React.FC<CreatorViewProps> = React.memo(({
             </div>
             <div className="p-5 space-y-2">
               <p className="text-sm text-slate-700">
-                Permanently delete <strong>{deletingTask.title}</strong>?
+                Delete <strong>{deletingTask.title}</strong> from the workspace?
               </p>
               <p className="text-xs text-slate-500">
-                This removes the task and any pending reminders or alerts for it.
+                The creator can delete assigned tasks. Pending reminders and alerts will no longer appear.
               </p>
             </div>
             <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">

@@ -3,7 +3,7 @@ import type { ApiContext } from './apiContext.ts';
 import crypto from 'crypto';
 import { BUILTIN_EVENTS } from '../../src/shared/types.ts';
 import { processOutboxEvents, publishSystemEvent } from '../engine/notificationEngine.ts';
-import { cancelObsoleteReminders, rescheduleTaskReminders } from '../engine/scheduler.ts';
+import { rescheduleTaskReminders } from '../engine/scheduler.ts';
 import { withAuth, respond, badRequest, notFound } from './requestHandlers.ts';
 
 export function registerTaskModificationRoutes(router: Router, context: ApiContext): void {
@@ -159,6 +159,9 @@ export function registerTaskModificationRoutes(router: Router, context: ApiConte
       ['BLOCKED', 'REOPENED'].includes(String(proposed_status).trim().toUpperCase())
     ) {
       return badRequest(res, 'Blocked and reopened task statuses are no longer supported.');
+    }
+    if (proposed_status && String(proposed_status).trim().toUpperCase() === 'CANCELLED') {
+      return res.status(410).json({ error: 'Task cancellation is no longer supported. Use Delete instead.' });
     }
 
     const cleanProposedStatus: string | null =
@@ -433,17 +436,13 @@ export function registerTaskModificationRoutes(router: Router, context: ApiConte
       }
     }
 
-    const allowedCreatorStatuses = ['CANCELLED'];
-    let nextStatus = task.status;
+    const nextStatus = task.status;
     if (targetStatus !== undefined && targetStatus !== null && String(targetStatus).trim() !== '') {
       const candidateStatus = String(targetStatus).trim().toUpperCase();
-      if (!allowedCreatorStatuses.includes(candidateStatus)) {
-        return badRequest(res, `Invalid target status "${candidateStatus}".`);
-      }
-      nextStatus = candidateStatus;
-    } else if (modReq.proposed_status && allowedCreatorStatuses.includes(modReq.proposed_status)) {
-      nextStatus = modReq.proposed_status;
+      if (candidateStatus === 'CANCELLED') return res.status(410).json({ error: 'Task cancellation is no longer supported. Use Delete instead.' });
+      return badRequest(res, `Invalid target status "${candidateStatus}".`);
     }
+    if (modReq.proposed_status === 'CANCELLED') return res.status(410).json({ error: 'Task cancellation is no longer supported. Use Delete instead.' });
     const ptsDelta = nextPoints - task.current_points;
 
     db.transaction(() => {
@@ -479,13 +478,6 @@ export function registerTaskModificationRoutes(router: Router, context: ApiConte
         now,
         task.id
       );
-
-      if (nextStatus === 'CANCELLED') {
-        cancelObsoleteReminders(db, task.id);
-        db.prepare(`UPDATE notification_escalations SET status = 'RESOLVED' WHERE task_id = ? AND status = 'ACTIVE'`).run(
-          task.id
-        );
-      }
 
       if (assigneeChanged && nextAssigneeId) {
         appendTransferPathStep(db, {
